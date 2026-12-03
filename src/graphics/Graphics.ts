@@ -15,6 +15,7 @@ import {
   Mesh,
   MeshBuilder,
   ParticleSystem,
+  PBRMaterial,
   Quaternion,
   Scene,
   SSAO2RenderingPipeline,
@@ -26,9 +27,10 @@ import type { ExcavatorBuilder } from "../excavator/ExcavatorBuilder";
 import type { Environment } from "../scene/Environment";
 import type { SoilManager } from "../physics/SoilManager";
 import { DetailModel } from "./DetailModel";
-import { buildMaterials } from "./Materials";
+import { buildMaterials, realSet } from "./Materials";
 import { fbm, puffTexture } from "./Procedural";
 import { World } from "./World";
+import { SoilRender } from "./SoilRender";
 
 export interface Graphics { update(load: number): void }
 
@@ -104,46 +106,20 @@ export function createGraphics(o: { scene: Scene; engine: Engine; model: Excavat
   csm.darkness = 0;
   const casters = [...detail.casters, ...world.casters];
 
-  // ── 흙덩이: 물리 입자(공)는 숨기고, 모양이 제각각인 흙덩이 3종을 얇은 인스턴스로 그 자리에 그린다
+  // ── 흙: 물리 입자(공)는 숨기고, 이어진 흙더미 면 · 버킷 안 흙 · 날아가는 흙덩이로 그린다 (SoilRender)
   const clodSrc = soil.particles[0]?.mesh.sourceMesh;
   for (const p of soil.particles) p.mesh.isVisible = false;
   if (clodSrc) clodSrc.isVisible = false;
-  const variants: Mesh[] = [];
-  for (let v = 0; v < 3; v++) {
-    const ico = MeshBuilder.CreateIcoSphere("clod-" + v, { radius: 1, subdivisions: 3, flat: false }, scene);
-    const p = ico.getVerticesData("position")!;
-    for (let i = 0; i < p.length; i += 3) {
-      const x = p[i], y = p[i + 1], z = p[i + 2];
-      const k = (0.62 + 0.85 * fbm(x * 0.45 + 0.5 + v * 0.17, (y + z * 0.8) * 0.45 + 0.5, 4, 4, 1001 + v * 7) ** 1.3) * (0.9 + 0.2 * fbm(x * 0.5 + 0.5, (z - y) * 0.5 + 0.5, 16, 3, 1101 + v));
-      p[i] = x * k * 1.2; p[i + 1] = y * k * 0.85; p[i + 2] = z * k * 1.05;
-    }
-    ico.updateVerticesData("position", p);
-    const nr: number[] = []; VertexData.ComputeNormals(p, ico.getIndices()!, nr); ico.updateVerticesData("normal", nr);
-    ico.material = mats.soil;
-    ico.receiveShadows = true;
-    ico.alwaysSelectAsActiveMesh = true;
-    variants.push(ico);
-    casters.push(ico);
-  }
-  const clodRot = soil.particles.map((_, i) => Quaternion.RotationYawPitchRoll(i * 2.399, i * 1.13, i * 0.71));
-  const clodScale = soil.particles.map((_, i) => 1.15 + 0.3 * Math.sin(i * 12.9898) ** 2);
-  const bufs = variants.map((v, k) => {
-    const count = soil.particles.filter((_, i) => i % 3 === k).length;
-    const b = new Float32Array(count * 16);
-    v.thinInstanceSetBuffer("matrix", b, 16, false);
-    return b;
-  });
-  const tmp = new Matrix(), local = new Matrix();
-  const syncClods = () => {
-    const idx = [0, 0, 0];
-    soil.particles.forEach((p, i) => {
-      const k = i % 3, s = clodScale[i];
-      Matrix.ComposeToRef(new Vector3(s, s, s), clodRot[i], Vector3.ZeroReadOnly, local);
-      local.multiplyToRef(p.mesh.getWorldMatrix(), tmp);
-      tmp.copyToArray(bufs[k], idx[k]++ * 16);
-    });
-    variants.forEach((v) => v.thinInstanceBufferUpdated("matrix"));
-  };
+  const soilSet = realSet(scene, "gravel", 1);
+  const soilMat = new PBRMaterial("dug-soil-mat", scene);
+  soilMat.albedoTexture = soilSet.albedo; soilMat.bumpTexture = soilSet.normal; soilMat.metallicTexture = soilSet.orm;
+  soilMat.useRoughnessFromMetallicTextureGreen = soilMat.useMetallnessFromMetallicTextureBlue = soilMat.useAmbientOcclusionFromMetallicTextureRed = true;
+  soilMat.metallic = soilMat.roughness = 1; soilMat.realTimeFiltering = true;
+  soilMat.albedoColor = new Color3(0.95, 0.88, 0.8);
+  soilMat.backFaceCulling = false;
+  const soilRender = new SoilRender(scene, soil, model.bucket, soilMat);
+  casters.push(...soilRender.casters);
+  const syncClods = () => soilRender.update();
   syncClods();
 
   for (const c of casters) csm.addShadowCaster(c);

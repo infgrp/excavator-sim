@@ -68,14 +68,14 @@ try {
   const body = physics.bodies.find(({ visual }) => visual === rig.bucket).body;
   assert.equal(body.getMotionType(), PhysicsMotionType.ANIMATED);
   assert.equal(body.shape.getNumChildren(), 4);
-  assert.equal(soil.particles.length, 200);
+  assert.equal(soil.particles.length, 616);
   assert.equal(soil.particles.length, SOIL_COUNT);
   assert.equal(
     soil.particles.filter(
       ({ aggregate }) =>
         aggregate.body.getMotionType() === PhysicsMotionType.DYNAMIC,
     ).length,
-    200,
+    SOIL_COUNT,
   );
 
   function bucketContents() {
@@ -122,7 +122,7 @@ try {
     physicsEngine
       .getBodies()
       .filter((b) => b.getMotionType() === PhysicsMotionType.DYNAMIC).length;
-  assert.equal(grainCount(), 200);
+  assert.equal(grainCount(), SOIL_COUNT);
   assert.equal(soil.countInBin(), 0);
   assert.equal(bucketContents().length, 0);
   driveJoints({}, 3);
@@ -200,7 +200,7 @@ try {
     soil.reset();
     assert.equal(soil.countInBin(), 0);
     assert.equal(physicsEngine.getBodies().length, initialBodyCount);
-    assert.equal(grainCount(), 200);
+    assert.equal(grainCount(), SOIL_COUNT);
     for (const [
       id,
       { mesh, initial: position, aggregate },

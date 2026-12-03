@@ -9,7 +9,7 @@ import {
   StandardMaterial,
   Vector3,
 } from "@babylonjs/core";
-import { BIN, SOIL_COUNT } from "../config/constants";
+import { BIN, SOIL_COUNT, SOIL_LAYERS, SOIL_RADIUS } from "../config/constants";
 export class SoilManager {
   readonly particles: {
     mesh: InstancedMesh;
@@ -29,21 +29,22 @@ export class SoilManager {
     source.isVisible = false;
     source.receiveShadows = true;
     const positions: Vector3[] = [];
-    for (let layer = 0; layer < 4; layer++) {
-      const nx = 9 - layer,
-        nz = 8 - layer;
+    const d = SOIL_RADIUS * 2;
+    for (let layer = 0; layer < SOIL_LAYERS; layer++) {
+      const nx = 13 - layer,
+        nz = 12 - layer;
       for (let z = 0; z < nz; z++)
         for (let x = 0; x < nx; x++)
           positions.push(
             new Vector3(
-              (x - (nx - 1) / 2) * 0.22,
-              0.11 + (layer * 0.22) / Math.SQRT2,
-              4.25 + (z - (nz - 1) / 2) * 0.22,
+              (x - (nx - 1) / 2) * d,
+              SOIL_RADIUS + (layer * d) / Math.SQRT2,
+              4.25 + (z - (nz - 1) / 2) * d,
             ),
           );
     }
     for (let i = 0; i < SOIL_COUNT; i++) {
-      const diameter = 0.22;
+      const diameter = SOIL_RADIUS * 2;
       const initial = positions[i];
       const mesh = source.createInstance("soil-" + i);
       mesh.position.copyFrom(initial);
@@ -58,16 +59,17 @@ export class SoilManager {
       mesh,
       PhysicsShapeType.SPHERE,
       {
-        mass: 1.5,
-        radius: 0.11,
-        friction: 0.85,
-        restitution: 0.05,
+        mass: 1.5 * (SOIL_RADIUS / 0.11) ** 3,
+        radius: SOIL_RADIUS,
+        // 흙은 굴러가지 않고 덩어리로 머문다: 마찰을 크게, 회전 감쇠를 강하게
+        friction: 1.0,
+        restitution: 0.0,
         startAsleep: true,
       },
       this.scene,
     );
-    aggregate.body.setLinearDamping(0.3);
-    aggregate.body.setAngularDamping(0.5);
+    aggregate.body.setLinearDamping(0.35);
+    aggregate.body.setAngularDamping(6);
     return aggregate;
   }
   countInBin(): number {

@@ -5,8 +5,11 @@ export const LIMITS = {
 } as const;
 export const INITIAL = { boom: -0.95, stick: 1.65, bucket: -0.07, turret: 0 };
 export const BUCKET_MOUNT_PITCH = -0.65;
-export const SOIL_COUNT = 200;
-export const GOAL = 50;
+/** 흙 입자: 지름 15 cm, 6층 616개 (부피는 예전 22 cm × 200개와 비슷, 버킷에 더 많이 · 고르게 담긴다) */
+export const SOIL_RADIUS = 0.075;
+export const SOIL_LAYERS = 6;
+export const SOIL_COUNT = 616;
+export const GOAL = 150;
 export const BIN = {
   x: 4.5,
   z: 0,

@@ -240,7 +240,7 @@ export class World {
       this.casters.push(base, body);
     }
     // 자갈 · 모래 더미
-    const mound = (name: string, x: number, z: number, r: number, h: number, tone: [string, string], seed: number) => {
+    const mound = (name: string, x: number, z: number, r: number, h: number, tone: string, seed: number) => {
       // 안식각으로 쌓인 더미: 가운데가 둥근 원뿔, 가장자리는 들쭉날쭉
       const s = MeshBuilder.CreateGround(name, { width: r * 2.6, height: r * 2.6, subdivisions: 90, updatable: true }, this.scene);
       const p = s.getVerticesData("position")!;
@@ -254,7 +254,7 @@ export class World {
       s.updateVerticesData("position", p);
       const nr: number[] = []; VertexData.ComputeNormals(p, s.getIndices()!, nr); s.updateVerticesData("normal", nr);
       s.position.set(x, 0, z);
-      const set = soilSurface(this.scene, name, 512, tone, 1, 3);
+      const set = realSet(this.scene, tone, (r * 2.6) / 1.4);
       const mat = new PBRMaterial(name + "-mat", this.scene);
       mat.albedoTexture = set.albedo; mat.bumpTexture = set.normal; mat.metallicTexture = set.orm;
       mat.useRoughnessFromMetallicTextureGreen = mat.useMetallnessFromMetallicTextureBlue = mat.useAmbientOcclusionFromMetallicTextureRed = true;
@@ -262,9 +262,9 @@ export class World {
       s.material = mat; s.receiveShadows = true;
       this.casters.push(s);
     };
-    mound("gravel-pile", -9.5, 7, 3.2, 1.8, ["#8C8579", "#A9A397"], 801);
-    mound("sand-pile", -12, -3.5, 4, 2.2, ["#B39A72", "#C9B28A"], 811);
-    mound("spoil-pile", 10, 9, 3.5, 1.6, ["#6A5039", "#82654A"], 821);
+    mound("gravel-pile", -9.5, 7, 3.2, 1.8, "gravel_stones", 801);
+    mound("sand-pile", -12, -3.5, 4, 2.2, "gravelly_sand", 811);
+    mound("spoil-pile", 10, 9, 3.5, 1.6, "gravel", 821);
     // 콘크리트 흄관 더미
     for (const [i, [x, y, z]] of [[9.2, 0.5, -6], [10.3, 0.5, -6], [9.75, 1.37, -6]].entries()) {
       const pipe = MeshBuilder.CreateLathe("concrete-pipe", { shape: [new Vector3(0.38, -1.1, 0), new Vector3(0.5, -1.1, 0), new Vector3(0.5, 1.1, 0), new Vector3(0.38, 1.1, 0), new Vector3(0.38, -1.1, 0)], tessellation: 40, closed: true }, this.scene);

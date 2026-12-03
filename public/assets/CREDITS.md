@@ -16,3 +16,6 @@
 | tex/metal_plate | 질감 `metal_plate` (미끄럼 방지 줄무늬판) |
 | tex/brown_mud_02 | 질감 `brown_mud_02` (하부 진흙) |
 | tex/metal_plate_02 | 질감 `metal_plate_02` (버킷 안쪽 닳은 강철) |
+| tex/gravel | 질감 `gravel` (파낸 흙덩이) |
+| tex/gravel_stones | 질감 `gravel_stones` (자갈 더미) |
+| tex/gravelly_sand | 질감 `gravelly_sand` (모래 더미) |

@@ -379,7 +379,20 @@ export class DetailModel {
     for (const s of [-1, 1]) this.put(plateZY("boom-tip-plate", this.scene, [[3.15, 0.18], [3.75, 0.2], [3.72, -0.2], [3.2, -0.16]], 0.05), b, m.paint, [s * 0.2, 0, 0]);
     this.pin(b, [0, 0, 3.5], 0.56, 0.12);
     // 실린더 귀 (붐 아래 오른쪽 · 위쪽)
-    this.box("boom-lug-low", b, m.paint, [0.06, 0.2, 0.26], [0.27, -0.18, 2.05], [0, 0, 0], 0.02);
+    // 붐 실린더 끝 브래킷: 휘어진 붐 아랫면에 용접된 양쪽 귀 판 + 윗판 + 핀 (실린더 고리 (0.3, −0.27, 2.05) 을 붐에 잇는다)
+    const P0 = new Vector3(0, 0.02, -0.12), P1 = new Vector3(0, 0.3, 1.6), P2 = new Vector3(0, 0.0, 3.6);
+    const bottomAt = (z: number) => {
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 40; i++) { const t = (lo + hi) / 2, zz = (1 - t) ** 2 * P0.z + 2 * t * (1 - t) * P1.z + t * t * P2.z; if (zz < z) lo = t; else hi = t; }
+      const t = lo, yc = (1 - t) ** 2 * P0.y + 2 * t * (1 - t) * P1.y + t * t * P2.y;
+      const bulge = Math.sin(Math.PI * Math.min(1, t * 1.25)), h = 0.34 + 0.16 * bulge - 0.04 * t;
+      return yc - h / 2;
+    };
+    const ez = 2.05, ey = -0.27;
+    const lug: P2[] = [[ez - 0.3, bottomAt(ez - 0.3) + 0.05], [ez + 0.3, bottomAt(ez + 0.3) + 0.05], [ez + 0.13, ey - 0.02], [ez + 0.07, ey - 0.11], [ez - 0.07, ey - 0.11], [ez - 0.13, ey - 0.02]];
+    for (const x of [0.205, 0.395]) this.put(plateZY("boom-cyl-lug", this.scene, lug, 0.03), b, m.paint, [x, 0, 0]);
+    this.box("boom-cyl-lug-top", b, m.paint, [0.22, 0.035, 0.6], [0.3, bottomAt(ez) + 0.01, ez], [0, 0, 0], 0.01);
+    this.pin(b, [0.3, ey, ez], 0.24, 0.07);
     this.box("boom-lug-top", b, m.paint, [0.2, 0.18, 0.3], [0, 0.32, 1.6], [0, 0, 0], 0.03);
     // 유압 호스 (붐 위를 따라)
     for (const s of [-1, 1]) {
