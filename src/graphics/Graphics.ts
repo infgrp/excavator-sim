@@ -7,15 +7,15 @@ import {
   DefaultRenderingPipeline,
   DirectionalLight,
   Engine,
-  HemisphericLight,
+  HDRCubeTexture,
+  StandardMaterial,
+  Texture,
   ImageProcessingConfiguration,
   Matrix,
   Mesh,
   MeshBuilder,
   ParticleSystem,
   Quaternion,
-  ReflectionProbe,
-  RenderTargetTexture,
   Scene,
   SSAO2RenderingPipeline,
   Camera,
@@ -38,37 +38,57 @@ export function createGraphics(o: { scene: Scene; engine: Engine; model: Excavat
   const qp = new URLSearchParams(location.search), noAO = qp.has("noao"), msaa = qp.has("nomsaa") ? 1 : 4;
   engine.setHardwareScalingLevel(low ? Math.max(1, devicePixelRatio / 1.25) : 1 / Math.min(devicePixelRatio, 1.5));
 
-  // ── 조명: 해 + 약한 하늘빛 (나머지는 하늘 반사 큐브맵이 맡는다)
-  const sunDir = new Vector3(-0.52, -0.62, 0.58).normalize();
+  // ── 하늘: 실사 HDRI (Poly Haven CC0, kloofendal 48° 맑음 · 뭉게구름). 배경이자 모든 재질의 주변광 · 반사.
+  //    사진 속 해는 HDRI 좌표 (x = cos A, z = sin A) 에서 방위 A = 52.5°, 고도 47.9° (화면으로 맞춰 확인한 값).
+  //    하늘을 rot 만큼 돌리면 해 방향은 RotationY(−rot) 만큼 돈다. 해가 굴삭기 뒤 · 왼쪽 위에서 비추도록 돌린다.
+  const hdrUrl = import.meta.env.BASE_URL + "assets/sky/sky_2k.hdr";
+  const SUN_A = (52.5 * Math.PI) / 180, SUN_EL = (47.9 * Math.PI) / 180;
+  const base = new Vector3(Math.cos(SUN_EL) * Math.cos(SUN_A), Math.sin(SUN_EL), Math.cos(SUN_EL) * Math.sin(SUN_A));
+  const want = Math.atan2(-0.58, 0.52);
+  let rot = 0, best = 9;
+  for (let r = 0; r < Math.PI * 2; r += 0.002) {
+    const d = Vector3.TransformCoordinates(base, Matrix.RotationY(-r)), e = Math.abs(Math.atan2(Math.sin(Math.atan2(d.z, d.x) - want), Math.cos(Math.atan2(d.z, d.x) - want)));
+    if (e < best) { best = e; rot = r; }
+  }
+  const sunPos = Vector3.TransformCoordinates(base, Matrix.RotationY(-rot)).normalize();
+  const sunDir = sunPos.scale(-1);
   for (const l of scene.lights.slice()) l.dispose();
   environment.shadows.dispose();
   const sun = new DirectionalLight("sun", sunDir, scene);
-  sun.position = sunDir.scale(-60);
-  sun.intensity = 3.4;
-  sun.diffuse = new Color3(1, 0.95, 0.86);
-  const fill = new HemisphericLight("sky-fill", new Vector3(0, 1, 0), scene);
-  fill.intensity = 0.12;
-  fill.diffuse = new Color3(0.75, 0.85, 1);
-  fill.groundColor = new Color3(0.35, 0.3, 0.24);
-  fill.specular = Color3.Black();
+  sun.position = sunPos.scale(60);
+  sun.intensity = 3.1;
+  sun.diffuse = new Color3(1, 0.96, 0.9);
+
+  const env = new HDRCubeTexture(hdrUrl, scene, low ? 128 : 256, false, true, false, true);
+  env.rotationY = rot;
+  scene.environmentTexture = env;
+  scene.environmentIntensity = 0.85;
+  // 배경은 같은 하늘의 8K 사진 (조명용 HDR 보다 훨씬 선명하다). 돔 회전 −rot + π/2 가 HDR 과 같은 방향 (화면으로 확인).
+  //    (PhotoDome 의 배경 재질은 SSAO 사전 패스와 함께 쓰면 다른 물체를 덮어 버려서, 안쪽을 보는 구에 직접 입힌다.
+  //     구의 v 는 사진과 위아래가 반대라 vScale = −1)
+  const skyTex = new Texture(import.meta.env.BASE_URL + "assets/sky/" + (low ? "sky_4k.jpg" : "sky_8k.jpg"), scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+  skyTex.vScale = -1;
+  skyTex.anisotropicFilteringLevel = 8;
+  const domeMat = new StandardMaterial("sky-photo-mat", scene);
+  domeMat.emissiveTexture = skyTex;
+  domeMat.disableLighting = true;
+  domeMat.backFaceCulling = false;
+  domeMat.fogEnabled = false;
+  const dome = MeshBuilder.CreateSphere("sky-photo", { diameter: 5000, segments: 64, sideOrientation: Mesh.BACKSIDE }, scene);
+  dome.material = domeMat;
+  dome.rotation.y = -rot + Math.PI / 2;
+  dome.infiniteDistance = true;
+  dome.isPickable = false;
 
   const mats = buildMaterials(scene);
-  const world = new World(scene, mats, sunDir);
+  const world = new World(scene, mats);
   const detail = new DetailModel(scene, model, mats);
 
-  // ── 환경 반사: 하늘 · 구름 · 지면을 한 번 큐브맵으로 찍어 모든 PBR 재질의 주변광 · 반사로 쓴다
-  const probe = new ReflectionProbe("sky-probe", low ? 128 : 256, scene, true, true);
-  probe.position = new Vector3(0, 6, 0);
-  for (const msh of world.skyMeshes) probe.renderList!.push(msh);
-  probe.refreshRate = RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
-  scene.environmentTexture = probe.cubeTexture;
-  scene.environmentIntensity = 1.0;
-
-  // ── 안개 (공기 원근)
+  // ── 안개 (공기 원근, HDRI 지평선 색에 맞춤)
   scene.fogMode = Scene.FOGMODE_EXP2;
-  scene.fogDensity = 0.0026;
-  scene.fogColor = new Color3(0.74, 0.8, 0.86);
-  scene.clearColor = new Color4(0.74, 0.8, 0.86, 1);
+  scene.fogDensity = 0.003;
+  scene.fogColor = new Color3(0.6, 0.66, 0.72);
+  scene.clearColor = new Color4(0.6, 0.66, 0.72, 1);
 
   // ── 그림자: 계단식(가까운 곳은 촘촘하게)
   const csm = new CascadedShadowGenerator(low ? 1024 : 2048, sun);
@@ -127,6 +147,7 @@ export function createGraphics(o: { scene: Scene; engine: Engine; model: Excavat
   syncClods();
 
   for (const c of casters) csm.addShadowCaster(c);
+  void world.loadProps((m) => csm.addShadowCaster(m)).catch((e) => console.warn("소품을 불러오지 못했습니다", e));
   for (const msh of scene.meshes) if (msh.isVisible && !world.skyMeshes.includes(msh as Mesh)) msh.receiveShadows = true;
   for (const r of world.receivers) r.receiveShadows = true;
 
@@ -151,7 +172,7 @@ export function createGraphics(o: { scene: Scene; engine: Engine; model: Excavat
   pipe.sharpenEnabled = !low;
   pipe.sharpen.edgeAmount = 0.22;
   pipe.grainEnabled = !low;
-  pipe.grain.intensity = 5;
+  pipe.grain.intensity = 2.5;
   pipe.grain.animated = true;
   pipe.chromaticAberrationEnabled = !low;
   pipe.chromaticAberration.aberrationAmount = 6;

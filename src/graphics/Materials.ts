@@ -1,6 +1,13 @@
 /* 물리 기반(PBR) 재질 모음. 환경광(IBL)은 Lighting 이 만든 하늘 반사 큐브맵을 쓴다. */
 import { Color3, PBRMaterial, Scene, Texture } from "@babylonjs/core";
-import { paintSurface, soilSurface, steelSurface, type SurfaceSet } from "./Procedural";
+
+/** public/assets/tex/<name>/ 의 실사 질감 (Poly Haven CC0): 색 · 노멀(GL) · ARM(차폐 · 거칠기 · 금속) */
+export function realSet(scene: Scene, name: string, uv = 1): SurfaceSet {
+  const base = import.meta.env.BASE_URL + "assets/tex/" + name + "/";
+  const t = (f: string, gamma: boolean) => { const x = new Texture(base + f, scene, false, false, Texture.TRILINEAR_SAMPLINGMODE); x.gammaSpace = gamma; x.uScale = x.vScale = uv; x.anisotropicFilteringLevel = 16; return x; };
+  return { albedo: t("diff.jpg", true), normal: t("nor.jpg", false), orm: t("arm.jpg", false) };
+}
+import { paintSurface, steelSurface, type SurfaceSet } from "./Procedural";
 
 export interface MatLib {
   paint: PBRMaterial; // 노란 도장 (마모 · 흙때)
@@ -59,8 +66,8 @@ export function buildMaterials(scene: Scene): MatLib {
   const paintSet = paintSurface(scene, "#E5A40C");
   const steelSet = steelSurface(scene, "track-steel", "#4A463F", 0.8, 0.45);
   const castSet = steelSurface(scene, "cast-steel", "#5B5853", 0.35, 0.25);
-  const binSet = steelSurface(scene, "bin-steel", "#7A2A1C", 0.25, 0.7);
-  const soilSet = soilSurface(scene, "clod", 256, ["#5E4129", "#7C5B3A"], 0.6, 1);
+  const binSet = realSet(scene, "rusty_metal_04", 1);
+  const soilSet = realSet(scene, "brown_mud_dry", 0.5);
   const m: MatLib = {
     paint: pbr(scene, "paint-yellow", { set: paintSet, clear: 0.35 }),
     paintDark: pbr(scene, "paint-black", { color: "#1C1D1F", rough: 0.55, clear: 0.2 }),
@@ -83,7 +90,8 @@ export function buildMaterials(scene: Scene): MatLib {
   m.glass.backFaceCulling = false;
   m.glass.reflectivityColor = new Color3(0.25, 0.25, 0.25);
   m.lens.emissiveColor = new Color3(0.05, 0.05, 0.04);
-  m.soil.bumpTexture!.level = 1.4;
+  m.soil.bumpTexture!.level = 1.2;
+  m.binPaint.albedoColor = Color3.FromHexString("#E2B5A6").toLinearSpace();
   m.paint.bumpTexture!.level = 0.6;
   for (const t of [paintSet.albedo, paintSet.normal, paintSet.orm]) t.wrapU = t.wrapV = Texture.WRAP_ADDRESSMODE;
   return m;

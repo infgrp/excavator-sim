@@ -1,5 +1,8 @@
 /* 작업 현장: 하늘 · 구름 · 지형(흙 질감과 먼 언덕) · 적재함 · 소품. 물리 상자는 그대로 두고 숨긴다. */
+import "@babylonjs/loaders/glTF";
 import {
+  AbstractMesh,
+  LoadAssetContainerAsync,
   Color3,
   DynamicTexture,
   Mesh,
@@ -14,87 +17,32 @@ import {
 } from "@babylonjs/core";
 import { BIN } from "../config/constants";
 import { rbox } from "./Geo";
-import type { MatLib } from "./Materials";
 import { fbm, makeTexture, soilSurface } from "./Procedural";
+import { realSet, type MatLib } from "./Materials";
 
 export class World {
   readonly casters: Mesh[] = [];
   readonly receivers: Mesh[] = [];
   readonly skyMeshes: Mesh[] = [];
 
-  constructor(private scene: Scene, private m: MatLib, sunDir: Vector3) {
+  constructor(private scene: Scene, private m: MatLib) {
     for (const mesh of scene.meshes)
       if (/^(ground|bin-|dig-boundary|survey-grid|safety-cone)/.test(mesh.name)) mesh.isVisible = false;
-    // 하늘: 지평선은 옅은 안개빛, 위로 갈수록 파랑, 해 둘레는 따뜻하게 밝다 (값은 선형 공간)
-    const sun = sunDir.scale(-1).normalize();
-    const lin = (h: string) => Color3.FromHexString(h).toLinearSpace();
-    const horizon = lin("#DCE3E6"), low = lin("#B8CCDD"), mid = lin("#8DB1D8"), zen = lin("#5D8DCB"), glow = lin("#FFF1D6");
-    const dome = MeshBuilder.CreateSphere("sky-dome", { diameter: 3000, segments: 48, sideOrientation: Mesh.BACKSIDE }, scene);
-    const dp = dome.getVerticesData("position")!, dc: number[] = [];
-    for (let i = 0; i < dp.length; i += 3) {
-      const d = new Vector3(dp[i], dp[i + 1], dp[i + 2]).normalize(), e = Math.max(0, d.y);
-      let c = e < 0.08 ? Color3.Lerp(horizon, low, e / 0.08) : e < 0.4 ? Color3.Lerp(low, mid, (e - 0.08) / 0.32) : Color3.Lerp(mid, zen, (e - 0.4) / 0.6);
-      const sd = Math.max(0, Vector3.Dot(d, sun));
-      c = Color3.Lerp(c, glow, 0.55 * sd ** 24 + 0.18 * sd ** 4);
-      const k = 1.25;
-      dc.push(c.r * k, c.g * k, c.b * k, 1);
-    }
-    dome.setVerticesData("color", dc);
-    const skyMat = new PBRMaterial("sky-dome-mat", scene);
-    skyMat.unlit = true; skyMat.albedoColor = Color3.White(); skyMat.fogEnabled = false; skyMat.backFaceCulling = false;
-    dome.material = skyMat;
-    dome.infiniteDistance = true;
-    dome.isPickable = false;
-    this.skyMeshes.push(dome);
-    const disc = MeshBuilder.CreateDisc("sun-disc", { radius: 9, tessellation: 32 }, scene);
-    disc.position = sun.scale(1400);
-    disc.lookAt(Vector3.Zero());
-    const dm = new PBRMaterial("sun-mat", scene);
-    dm.unlit = true; dm.albedoColor = new Color3(30, 27, 22); dm.fogEnabled = false;
-    disc.material = dm;
-    disc.infiniteDistance = true;
-    this.skyMeshes.push(disc);
-    this.buildClouds();
     this.buildTerrain();
     this.buildBin();
     this.buildProps();
   }
 
-  private buildClouds() {
-    const n = 1024, px = new Uint8ClampedArray(n * n * 4);
-    for (let y = 0; y < n; y++)
-      for (let x = 0; x < n; x++) {
-        const u = x / n, v = y / n;
-        const c = fbm(u, v, 4, 6, 901, 0.55), d = fbm(u + 0.31, v + 0.17, 8, 4, 911);
-        const a = Math.min(1, Math.max(0, (c - 0.47) * 2.6)) * (0.7 + 0.3 * d);
-        const i = (y * n + x) * 4, shade = 225 + 30 * (1 - d) - 30 * a;
-        px[i] = shade; px[i + 1] = shade; px[i + 2] = shade + 8; px[i + 3] = a * 255;
-      }
-    const tex = makeTexture(this.scene, "clouds", n, px, 3);
-    tex.hasAlpha = true;
-    const mat = new StandardMaterial("cloud-mat", this.scene);
-    mat.diffuseTexture = tex;
-    mat.useAlphaFromDiffuseTexture = true;
-    mat.emissiveColor = new Color3(0.95, 0.96, 1);
-    mat.disableLighting = true;
-    mat.backFaceCulling = false;
-    mat.fogEnabled = false;
-    const p = MeshBuilder.CreateGround("clouds", { width: 2400, height: 2400 }, this.scene);
-    p.position.y = 320;
-    p.rotation.z = Math.PI;
-    p.material = mat;
-    p.isPickable = false;
-    this.skyMeshes.push(p);
-  }
-
   /** 지면: 작업장 안은 평평(물리 바닥과 일치), 바깥으로 갈수록 언덕 */
   private buildTerrain() {
-    const size = 360, sub = 220;
+    const size = 1600, sub = 320;
     const g = MeshBuilder.CreateGround("terrain", { width: size, height: size, subdivisions: sub, updatable: true }, this.scene);
     const pos = g.getVerticesData("position")!;
     for (let i = 0; i < pos.length; i += 3) {
       const x = pos[i], z = pos[i + 2], r = Math.hypot(x, z);
-      const hills = (fbm(x / 900 + 0.5, z / 900 + 0.5, 3, 5, 501) - 0.35) * 26;
+      // 멀리 갈수록 높아지는 언덕 (300 m 밖은 안개 속 실루엣)
+      const far = Math.min(1, Math.max(0, (r - 120) / 380));
+      const hills = (fbm(x / 1800 + 0.5, z / 1800 + 0.5, 3, 5, 501) - 0.35) * (26 + 70 * far * far);
       const ripple = (fbm(x / 60 + 0.5, z / 60 + 0.5, 4, 3, 511) - 0.5) * 0.5;
       const w = Math.min(1, Math.max(0, (r - 16) / 40));
       pos[i + 1] = Math.max(-0.3, w * w * (3 - 2 * w) * (hills + 2) + w * ripple) - (r < 15 ? 0 : 0.002);
@@ -103,27 +51,39 @@ export class World {
     const nrm: number[] = [];
     VertexData.ComputeNormals(pos, g.getIndices()!, nrm);
     g.updateVerticesData("normal", nrm);
-    const set = soilSurface(this.scene, "ground", 1024, ["#8A7A63", "#978670"], 0.7, size / 45, 1.3);
+    // 실사 흙 질감 (3.5 m 마다 반복) + 큰 얼룩은 꼭짓점 색으로 섞어 반복 무늬를 감춘다
+    const set = realSet(this.scene, "dry_ground_rocks", size / 7);
+    const cols: number[] = [];
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i], z = pos[i + 2];
+      const a = fbm(x / 140 + 0.5, z / 140 + 0.5, 3, 5, 531), b = fbm(x / 35 + 0.5, z / 35 + 0.5, 3, 3, 541);
+      const k = 0.8 + 0.32 * a + 0.12 * (b - 0.5);
+      cols.push(k * (1.0 + 0.04 * (b - 0.5)), k * 0.985, k * (0.96 - 0.05 * (a - 0.5)), 1);
+    }
+    g.setVerticesData("color", cols);
     const mat = new PBRMaterial("ground-mat", this.scene);
     mat.albedoTexture = set.albedo;
     mat.bumpTexture = set.normal;
     mat.metallicTexture = set.orm;
-    set.normal.level = 0.7;
+    set.normal.level = 1;
     mat.useRoughnessFromMetallicTextureGreen = true;
     mat.useMetallnessFromMetallicTextureBlue = true;
     mat.useAmbientOcclusionFromMetallicTextureRed = true;
     mat.metallic = 1;
     mat.roughness = 1;
     mat.realTimeFiltering = true;
-    // 가까이서 보이는 잔 무늬 (상세 지도)
-    const det = soilSurface(this.scene, "ground-detail", 512, ["#7A6A52", "#958061"], 1, 1, 1.6);
-    mat.detailMap.isEnabled = true;
-    const dTex = this.detailFrom(det);
-    dTex.uScale = dTex.vScale = size / 1.6;
-    mat.detailMap.texture = dTex;
-    mat.detailMap.diffuseBlendLevel = 0.25;
-    mat.detailMap.bumpLevel = 0.45;
-    mat.detailMap.roughnessBlendLevel = 0.3;
+    mat.useParallax = true;
+    mat.useParallaxOcclusion = false;
+    mat.parallaxScaleBias = 0.015;
+    // 같은 사진을 1.4 m 마다 잔 무늬로 한 번 더 (상세 지도) — 7 m 반복과 엇갈려 반복이 덜 보인다
+    void this.realDetail("dry_ground_rocks").then((dt) => {
+      dt.uScale = dt.vScale = size / 1.4;
+      mat.detailMap.isEnabled = true;
+      mat.detailMap.texture = dt;
+      mat.detailMap.diffuseBlendLevel = 0.45;
+      mat.detailMap.bumpLevel = 0.6;
+      mat.detailMap.roughnessBlendLevel = 0.2;
+    });
     g.material = mat;
     g.receiveShadows = true;
     g.isPickable = false;
@@ -135,6 +95,23 @@ export class World {
     this.patch("bin-dirt", BIN.x, BIN.z, 4.2, 4.2, "#5F4E38", 0.5);
     // 궤도 자국
     this.tracks();
+  }
+
+  /** 실사 질감 사진(색 · 노멀)을 상세 지도 형식으로: R 밝기, G 노멀 y, B 거칠기, A 노멀 x */
+  private async realDetail(name: string): Promise<Texture> {
+    const base = import.meta.env.BASE_URL + "assets/tex/" + name + "/", n = 1024;
+    const load = (f: string) => new Promise<HTMLImageElement>((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = no; im.src = base + f; });
+    const [d, nm] = await Promise.all([load("diff.jpg"), load("nor.jpg")]);
+    const px = (im: HTMLImageElement) => { const c = document.createElement("canvas"); c.width = c.height = n; const x = c.getContext("2d")!; x.drawImage(im, 0, 0, n, n); return x.getImageData(0, 0, n, n).data; };
+    const a = px(d), b = px(nm), out = new Uint8ClampedArray(n * n * 4);
+    let mean = 0;
+    for (let i = 0; i < a.length; i += 4) mean += (a[i] + a[i + 1] + a[i + 2]) / 3;
+    mean /= n * n;
+    for (let i = 0; i < a.length; i += 4) {
+      out[i] = Math.min(255, Math.max(0, 128 + ((a[i] + a[i + 1] + a[i + 2]) / 3 - mean) * 0.9));
+      out[i + 1] = b[i + 1]; out[i + 2] = 128; out[i + 3] = b[i];
+    }
+    return makeTexture(this.scene, name + "-detail", n, out);
   }
 
   /** soilSurface 를 상세 지도 형식(R 밝기, G 노멀 y, B 거칠기, A 노멀 x)으로 */
@@ -173,8 +150,11 @@ export class World {
     tex.hasAlpha = true;
     tex.wrapU = tex.wrapV = Texture.CLAMP_ADDRESSMODE;
     const mat = new PBRMaterial(name + "-mat", this.scene);
-    mat.albedoTexture = tex;
-    mat.useAlphaFromAlbedoTexture = true;
+    const mud = realSet(this.scene, "brown_mud_dry", w / 2.2);
+    mat.albedoTexture = mud.albedo;
+    mat.bumpTexture = mud.normal;
+    mat.albedoColor = c.scale(1.9).toLinearSpace();
+    mat.opacityTexture = tex;
     mat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
     mat.metallic = 0;
     mat.roughness = 0.95;
@@ -320,32 +300,31 @@ export class World {
         foot.position.set(x, 0.07, z); foot.rotation.y = -a; foot.material = m.concrete; this.casters.push(foot);
       }
     }
-    // 먼 산줄기 (공기 원근으로 푸르스름하게 흐려진다)
-    const segs = 256, rows = 8, pos: number[] = [], idx: number[] = [], cols: number[] = [];
-    // 공기 원근: 아래쪽은 지평선 안개색, 위로 갈수록 조금 짙은 산빛
-    const hazeAt = (h: number) => { const t = Math.min(1, Math.max(0, h / 90)); const c = Color3.Lerp(Color3.FromHexString("#C9D3D9").toLinearSpace(), Color3.FromHexString("#8E9CA6").toLinearSpace(), t); return [c.r, c.g, c.b, 1]; };
-    for (let r = 0; r <= rows; r++)
-      for (let k = 0; k <= segs; k++) {
-        const a = (k / segs) * Math.PI * 2, t = r / rows, R = 700 + t * 420;
-        const ridge = fbm(k / segs, 0.37, 7, 5, 951) * 0.8 + fbm(k / segs, 0.71, 23, 3, 961) * 0.2;
-        const hgt = Math.sin(Math.PI * Math.min(1, t * 1.25)) * (18 + 75 * ridge ** 1.6) * (t < 0.8 ? 1 : (1 - t) * 5);
-        pos.push(Math.cos(a) * R, hgt - 2, Math.sin(a) * R);
-        cols.push(...hazeAt(hgt));
+  }
+
+  /** 실사 소품 (Poly Haven CC0 glTF): 콘크리트 방호벽 · 드럼통 · 나무 상자 · 바위 */
+  async loadProps(onMesh: (m: AbstractMesh) => void): Promise<void> {
+    const root = import.meta.env.BASE_URL + "assets/models/";
+    const place = async (name: string, spots: [number, number, number, number, number][]) => {
+      const c = await LoadAssetContainerAsync(root + name + "/" + name + ".gltf", this.scene);
+      for (const [x, y, z, ry, s] of spots) {
+        const inst = c.instantiateModelsToScene((n) => n, false);
+        for (const n of inst.rootNodes) {
+          const t = n as TransformNode;
+          t.position.set(x, y, z);
+          t.rotationQuaternion = null;
+          t.rotation.y = ry;
+          t.scaling.setAll(s);
+          for (const m of t.getChildMeshes()) { m.receiveShadows = true; m.isPickable = false; onMesh(m); }
+        }
       }
-    for (let r = 0; r < rows; r++)
-      for (let k = 0; k < segs; k++) {
-        const a = r * (segs + 1) + k, b = a + 1, c = a + segs + 1, d = c + 1;
-        idx.push(a, b, c, b, d, c);
-      }
-    const hills = new Mesh("far-hills", this.scene), vd = new VertexData(), nr: number[] = [];
-    VertexData.ComputeNormals(pos, idx, nr);
-    vd.positions = pos; vd.indices = idx; vd.normals = nr; vd.colors = cols; vd.applyToMesh(hills);
-    const hm = new PBRMaterial("far-hills-mat", this.scene);
-    // 짙은 안개가 산을 지우지 않도록 안개는 끄고, 대신 하늘빛으로 바랜 색을 직접 준다 (공기 원근)
-    hm.albedoColor = Color3.White(); hm.unlit = true; hm.fogEnabled = false;
-    hm.backFaceCulling = false;
-    hills.material = hm; hills.isPickable = false;
-    this.skyMeshes.push(hills);
+    };
+    await Promise.all([
+      place("concrete_road_barrier", [[-6.2, 0, 9.6, 0.05, 1], [-4.1, 0, 9.7, -0.02, 1], [-2.0, 0, 9.75, 0.03, 1], [0.1, 0, 9.7, 0, 1], [2.2, 0, 9.6, -0.04, 1], [8.6, 0, 2.6, 1.57, 1], [8.65, 0, 4.7, 1.6, 1]]),
+      place("barrel_03", [[-10.2, 0, -8.2, 0.3, 1], [-9.5, 0, -8.6, 1.2, 1], [-9.9, 0, -9.3, 2.1, 1], [6.8, 0, -4.4, 0.7, 1]]),
+      place("wooden_crate_02", [[7.6, 0, -3.6, 0.2, 1.1], [7.65, 1.1, -3.55, 0.35, 1.1], [8.9, 0, -3.3, -0.3, 1.1]]),
+      place("rock_07", [[-6.5, -0.05, 4.6, 0.4, 0.7], [6.6, -0.05, 8.2, 2.2, 0.5], [-4.5, -0.1, -7.4, 1.3, 1.0], [12.5, -0.1, 3.5, 0.9, 1.4]]),
+    ]);
   }
 
   private corrugation(): Texture {

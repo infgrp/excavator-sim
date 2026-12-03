@@ -130,7 +130,12 @@ async function main(): Promise<void> {
       );
     }
   });
-  document.querySelector<HTMLElement>("#loading")!.hidden = true;
+  // 하늘 사진 · 실사 질감 · 셰이더가 모두 준비될 때까지 로딩 화면을 둔다 (덜 그려진 장면이 보이지 않게)
+  const loadingText = document.querySelector<HTMLElement>("#loading span");
+  if (loadingText) loadingText.textContent = "하늘 사진과 실사 질감을 불러오고 있습니다…";
+  void scene.whenReadyAsync().then(() => {
+    document.querySelector<HTMLElement>("#loading")!.hidden = true;
+  });
   engine.runRenderLoop(() => {
     if (!document.hidden) scene.render();
   });
