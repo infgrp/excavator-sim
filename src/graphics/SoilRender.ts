@@ -47,6 +47,7 @@ export class SoilRender {
     this.clodBuf = new Float32Array(soil.particles.length * 16);
     c.thinInstanceSetBuffer("matrix", this.clodBuf, 16, false);
     c.thinInstanceCount = 0;
+    c.isVisible = false;
     this.clod = c;
     this.casters.push(c);
     this.yaw = soil.particles.map((_, i) => Quaternion.RotationYawPitchRoll(i * 2.39996, i * 0.7, i * 1.3));
@@ -167,6 +168,8 @@ export class SoilRender {
       const x = B.x0 + i * B.cell, z = B.z0 + j * B.cell;
       return Math.abs(x) < 0.53 && z < 0.12 && z > -0.97;
     });
+    // 인스턴스가 0개이면 원본 메시(지름 2 m)가 원점에 그대로 그려지므로 숨긴다
+    this.clod.isVisible = nClod > 0;
     this.clod.thinInstanceCount = nClod;
     this.clod.thinInstanceBufferUpdated("matrix");
   }

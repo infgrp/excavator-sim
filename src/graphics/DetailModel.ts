@@ -21,14 +21,14 @@ import { fbm } from "./Procedural";
 const TRACK_X = 0.98,
   WHEEL_Z = 1.06,
   WHEEL_Y = 0.36,
-  LOOP_R = 0.29,
+  LOOP_R = 0.305,
   SHOES = 46;
 
 export class DetailModel {
   readonly casters: Mesh[] = [];
   readonly exhaustTip: TransformNode;
   private wheels: { node: TransformNode; side: number; r: number }[] = [];
-  private shoes: { mesh: Mesh; side: number; buf: Float32Array }[] = [];
+  private shoes: { meshes: Mesh[]; side: number; buf: Float32Array }[] = [];
   private travel = [0, 0];
   private prevPos: Vector3 | null = null;
   private prevFwd: Vector3 | null = null;
@@ -86,22 +86,30 @@ export class DetailModel {
     for (const s of [-1, 1]) this.cylX("pin-cap", parent, this.m.steel, d * 1.35, 0.025, [pos[0] + (s * len) / 2, pos[1], pos[2]]);
   }
 
-  /* ───────── 하부: 궤도 · 바퀴 ───────── */
+  /* ───────── 하부: 궤도 · 바퀴 ─────────
+   * 궤도 한 마디 = 바깥 슈(바닥판 + 3줄 그라우저 + 볼트) + 안쪽 링크 레일 한 쌍 + 부싱(핀).
+   * 마디 좌표: +y 가 고리 바깥(땅 쪽), z 가 진행 방향. 46마디가 얇은 인스턴스로 고리를 돈다. */
   private buildUndercarriage() {
     const ch = this.model.chassis, m = this.m;
+    const pitch = (2 * (2 * WHEEL_Z) + 2 * Math.PI * LOOP_R) / SHOES;
+    const LINK_Y = -0.047, RAIL_X = 0.155;
+    const bottomShoe = WHEEL_Y - LOOP_R, linkTopBottomRun = bottomShoe - LINK_Y + 0.028;
     // 가운데 차대 + 선회 베어링
     this.box("carbody", ch, m.steel, [1.5, 0.32, 1.5], [0, 0.56, 0], [0, 0, 0], 0.08);
     this.cylY("swing-ring", ch, m.steel, 1.42, 0.1, [0, 0.76, 0], 40);
+    for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2; this.cylY("swing-bolt", ch, m.castSteel, 0.03, 0.02, [Math.cos(a) * 0.66, 0.815, Math.sin(a) * 0.66], 6); }
     for (const side of [-1, 1]) {
       const x = side * TRACK_X;
-      // 트랙 프레임 (안쪽 구조) + 경사진 끝
-      this.box("track-frame", ch, m.mud, [0.3, 0.3, 1.9], [x - side * 0.02, 0.36, 0], [0, 0, 0], 0.05);
-      // 롤러 사이 · 프레임 위에 엉겨 붙은 진흙 덩이
-      for (const [z, w, h] of [[-0.42, 0.34, 0.07], [0.0, 0.36, 0.09], [0.4, 0.3, 0.06], [0.78, 0.26, 0.05]]) this.box("mud-cake", ch, m.mud, [0.34, h, w], [x - side * 0.02, 0.52 + h / 2 - 0.01, z], [0, 0, 0], 0.03);
+      // 트랙 프레임: 롤러 위 · 상부 롤러 아래, 차대와 잇는 보
+      this.box("track-frame", ch, m.mud, [0.3, 0.19, 1.86], [x - side * 0.01, 0.395, 0], [0, 0, 0], 0.05);
+      for (const [z, w, h] of [[-0.42, 0.34, 0.05], [0.0, 0.36, 0.07], [0.4, 0.3, 0.045]]) this.box("mud-cake", ch, m.mud, [0.3, h, w], [x - side * 0.01, 0.49 + h / 2 - 0.01, z], [0, 0, 0], 0.03);
       this.box("frame-beam", ch, m.steel, [0.5, 0.22, 0.5], [side * 0.62, 0.52, 0], [0, 0, 0], 0.04);
-      // 계단
       this.box("step", ch, m.diamond, [0.1, 0.035, 0.34], [x + side * 0.3, 0.48, 0.5], [0, 0, 0], 0.008);
-      // 바퀴들: 스프로킷(뒤) · 아이들러(앞) · 하부 롤러 · 상부 롤러
+      // 장력(리코일) 실린더 하우징: 아이들러 뒤
+      const rec = MeshBuilder.CreateCylinder("recoil", { diameter: 0.13, height: 0.5, tessellation: 18 }, this.scene);
+      this.put(rec, ch, m.steel, [x, 0.36, 0.62], [Math.PI / 2, 0, 0]);
+      const rrod = MeshBuilder.CreateCylinder("recoil-rod", { diameter: 0.05, height: 0.2, tessellation: 12 }, this.scene);
+      this.put(rrod, ch, m.chrome, [x, 0.36, 0.93], [Math.PI / 2, 0, 0]);
       const wheel = (z: number, y: number, r: number, kind: string) => {
         const node = new TransformNode(kind + "-node", this.scene);
         node.parent = ch;
@@ -109,40 +117,88 @@ export class DetailModel {
         this.wheels.push({ node, side, r });
         return node;
       };
-      const sp = wheel(-WHEEL_Z, WHEEL_Y, LOOP_R, "sprocket");
-      this.cylX("sprocket", sp, m.castSteel, 0.5, 0.18, [0, 0, 0], 28);
-      this.cylX("sprocket-hub", sp, m.steel, 0.3, 0.32, [0, 0, 0], 20);
-      for (let k = 0; k < 11; k++) {
-        const a = (k / 11) * Math.PI * 2;
-        this.box("sprocket-tooth", sp, m.castSteel, [0.16, 0.07, 0.08], [0, Math.cos(a) * 0.26, Math.sin(a) * 0.26], [a, 0, 0], 0.015);
+      // 스프로킷(뒤, 구동): 부싱 간격에 맞춘 12개 이빨, 볼트 박힌 허브, 감속기 하우징
+      const R_B = LOOP_R + LINK_Y;              // 부싱이 도는 반지름
+      const sp = wheel(-WHEEL_Z, WHEEL_Y, R_B, "sprocket");
+      this.cylX("sprocket-disc", sp, m.castSteel, R_B * 2 - 0.04, 0.05, [0, 0, 0], 36);
+      this.cylX("sprocket-hub", sp, m.steel, 0.3, 0.16, [0, 0, 0], 24);
+      const nT = Math.round((2 * Math.PI * R_B) / pitch);
+      for (let k = 0; k < nT; k++) {
+        const a = ((k + 0.5) / nT) * Math.PI * 2;
+        this.box("sprocket-tooth", sp, m.wornSteel, [0.05, 0.07, 0.06], [0, Math.cos(a) * (R_B + 0.005), Math.sin(a) * (R_B + 0.005)], [a, 0, 0], 0.012);
       }
-      this.cylX("final-drive", ch, m.steel, 0.42, 0.22, [x - side * 0.2, WHEEL_Y, -WHEEL_Z], 24);
-      const id = wheel(WHEEL_Z, WHEEL_Y, LOOP_R, "idler");
-      this.cylX("idler", id, m.castSteel, 0.52, 0.2, [0, 0, 0], 28);
-      this.cylX("idler-rim", id, m.steel, 0.46, 0.36, [0, 0, 0], 28);
-      for (const z of [-0.62, -0.21, 0.21, 0.62]) {
-        const n = wheel(z, 0.16, 0.085, "roller");
-        this.cylX("roller", n, m.castSteel, 0.17, 0.3, [0, 0, 0], 18);
-        this.cylX("roller-flange", n, m.steel, 0.2, 0.06, [0, 0, 0], 18);
+      for (let k = 0; k < 10; k++) { const a = (k / 10) * Math.PI * 2; this.cylX("hub-bolt", sp, m.castSteel, 0.028, 0.19, [0, Math.cos(a) * 0.11, Math.sin(a) * 0.11], 6); }
+      this.cylX("final-drive", ch, m.steel, 0.44, 0.2, [x - side * 0.2, WHEEL_Y, -WHEEL_Z], 28);
+      for (let k = 0; k < 12; k++) { const a = (k / 12) * Math.PI * 2; this.cylX("drive-bolt", ch, m.castSteel, 0.025, 0.21, [x - side * 0.2, WHEEL_Y + Math.cos(a) * 0.19, -WHEEL_Z + Math.sin(a) * 0.19], 6); }
+      // 아이들러(앞): 링크 레일이 올라타는 두 바퀴 면 + 가운데 플랜지
+      const id = wheel(WHEEL_Z, WHEEL_Y, R_B, "idler");
+      for (const s2 of [-1, 1]) this.cylX("idler-tread", id, m.castSteel, R_B * 2 - 0.05, 0.06, [s2 * RAIL_X, 0, 0], 32);
+      this.cylX("idler-flange", id, m.wornSteel, R_B * 2 - 0.01, 0.2, [0, 0, 0], 32);
+      this.cylX("idler-hub", id, m.steel, 0.2, 0.42, [0, 0, 0], 20);
+      // 하부 롤러: 링크 레일 위를 구른다 (가운데 · 바깥 플랜지)
+      const rollerY = linkTopBottomRun + 0.085;
+      for (const z of [-0.66, -0.33, 0, 0.33]) {
+        const n = wheel(z, rollerY, 0.085, "roller");
+        for (const s2 of [-1, 1]) {
+          this.cylX("roller-tread", n, m.castSteel, 0.17, 0.05, [s2 * RAIL_X, 0, 0], 20);
+          this.cylX("roller-flange", n, m.wornSteel, 0.205, 0.018, [s2 * (RAIL_X + 0.034), 0, 0], 20);
+        }
+        this.cylX("roller-core", n, m.steel, 0.15, 0.27, [0, 0, 0], 18);
+        this.cylX("roller-end", ch, m.steel, 0.09, 0.38, [x, rollerY, z], 12);
       }
-      const cr = wheel(0, 0.6, 0.05, "carrier");
-      this.cylX("carrier", cr, m.castSteel, 0.1, 0.22, [0, 0, 0], 14);
-      // 궤도 슈 (얇은 인스턴스로 한 바퀴 돌린다)
-      const plate = rbox("shoe-plate", this.scene, 0.56, 0.035, 0.125, 0.01);
-      const grouser = rbox("shoe-grouser", this.scene, 0.56, 0.035, 0.03, 0.008);
-      grouser.position.set(0, -0.032, -0.03);
-      const link = rbox("shoe-link", this.scene, 0.06, 0.05, 0.13, 0.012);
-      const links = [-0.17, 0.17].map((lx) => { const l = link.clone("link"); l.position.set(lx, 0.04, 0); return l; });
-      link.dispose();
-      const shoe = Mesh.MergeMeshes([plate, grouser, ...links], true, true)!;
-      shoe.name = "track-shoes";
-      shoe.parent = ch;
-      shoe.material = m.steel;
-      shoe.position.set(x, 0, 0);
+      // 상부 롤러
+      const topLink = WHEEL_Y + LOOP_R + LINK_Y - 0.028;
+      const cr = wheel(0, topLink - 0.05, 0.05, "carrier");
+      this.cylX("carrier", cr, m.castSteel, 0.1, 0.3, [0, 0, 0], 16);
+      this.cylX("carrier-arm", ch, m.steel, 0.07, 0.2, [x - side * 0.22, topLink - 0.05, 0], 12);
+
+      // ── 궤도 한 마디
+      const P = pitch;
+      const plate = rbox("shoe-plate", this.scene, 0.56, 0.016, P - 0.008, 0.006);
+      const parts: Mesh[] = [plate];
+      for (const [gz, gh] of [[P * 0.33, 0.028], [0, 0.022], [-P * 0.33, 0.022]] as [number, number][]) {
+        const g = rbox("grouser", this.scene, 0.56, gh, 0.016, 0.005);
+        g.position.set(0, 0.008 + gh / 2, gz);
+        parts.push(g);
+      }
+      for (const bx of [-RAIL_X, RAIL_X]) for (const bz of [P * 0.17, -P * 0.17]) {
+        const b = MeshBuilder.CreateCylinder("shoe-bolt", { diameter: 0.026, height: 0.012, tessellation: 6 }, this.scene);
+        b.position.set(bx, 0.013, bz);
+        parts.push(b);
+      }
+      const body = Mesh.MergeMeshes(parts, true, true)!;
+      body.name = "track-shoe";
+      // 땅에 닿아 닳은 그라우저 끝 (반짝이는 맨 강철)
+      const tips = Mesh.MergeMeshes([[P * 0.33, 0.028], [0, 0.022], [-P * 0.33, 0.022]].map(([gz, gh]) => { const t = rbox("tip", this.scene, 0.55, 0.004, 0.014, 0.002); t.position.set(0, 0.008 + gh + 0.001, gz); return t; }), true, true)!;
+      tips.name = "track-shoe-tips";
+      // 링크 레일 한 쌍 (둥근 끝, 옆에서 보면 길쭉한 원) + 부싱 · 핀
+      const stadium: P2[] = [];
+      for (let k = 0; k <= 16; k++) { const a = -Math.PI / 2 + (k / 16) * Math.PI; stadium.push([P / 2 + 0.012 + Math.cos(a) * 0.028 - 0.028, LINK_Y + Math.sin(a) * 0.028]); }
+      for (let k = 0; k <= 16; k++) { const a = Math.PI / 2 + (k / 16) * Math.PI; stadium.push([-P / 2 - 0.012 + Math.cos(a) * 0.028 + 0.028, LINK_Y + Math.sin(a) * 0.028]); }
+      const chainParts: Mesh[] = [];
+      for (const lx of [-RAIL_X, RAIL_X]) { const l = plateZY("link", this.scene, stadium, 0.042, 1.5); l.position.x = lx; chainParts.push(l); }
+      const bush = MeshBuilder.CreateCylinder("bushing", { diameter: 0.052, height: RAIL_X * 2 - 0.04, tessellation: 16 }, this.scene);
+      bush.rotation.z = Math.PI / 2; bush.position.set(0, LINK_Y, -P / 2);
+      chainParts.push(bush);
+      for (const lx of [-1, 1]) { const pin = MeshBuilder.CreateCylinder("pin-end", { diameter: 0.03, height: 0.016, tessellation: 10 }, this.scene); pin.rotation.z = Math.PI / 2; pin.position.set(lx * (RAIL_X + 0.029), LINK_Y, -P / 2); chainParts.push(pin); }
+      const chain = Mesh.MergeMeshes(chainParts, true, true)!;
+      chain.name = "track-chain";
       const buf = new Float32Array(SHOES * 16);
-      shoe.thinInstanceSetBuffer("matrix", buf, 16, false);
-      this.shoes.push({ mesh: shoe, side, buf });
-      this.casters.push(shoe);
+      const unit: Mesh[] = [];
+      for (const [mesh, mat] of [[body, m.steel], [tips, m.wornSteel], [chain, m.castSteel]] as [Mesh, PBRMaterial][]) {
+        mesh.parent = ch;
+        mesh.position.set(x, 0, 0);
+        mesh.material = mat;
+        mesh.thinInstanceSetBuffer("matrix", buf, 16, false);
+        mesh.receiveShadows = true;
+        this.casters.push(mesh);
+        unit.push(mesh);
+      }
+      // 마디마다 흙 묻은 정도를 다르게 (인스턴스 색)
+      const col = new Float32Array(SHOES * 4);
+      for (let k = 0; k < SHOES; k++) { const g = 0.25 + 0.45 * (fbm(k / SHOES, side > 0 ? 0.3 : 0.7, 6, 3, 1601) - 0.3); col.set([1 - 0.4 * g, 1 - 0.48 * g, 1 - 0.58 * g, 1], k * 4); }
+      body.thinInstanceSetBuffer("color", col, 4, true);
+      this.shoes.push({ meshes: unit, side, buf });
     }
     this.loopLen = 2 * (2 * WHEEL_Z) + 2 * Math.PI * LOOP_R;
     this.updateTracks(0);
@@ -164,15 +220,16 @@ export class DetailModel {
   private updateTracks(dt: number) {
     void dt;
     const q = new Quaternion(), mtx = new Matrix(), one = new Vector3(1, 1, 1);
-    for (const { mesh, side, buf } of this.shoes) {
+    for (const { meshes, side, buf } of this.shoes) {
       const off = -this.travel[side < 0 ? 0 : 1];
       for (let k = 0; k < SHOES; k++) {
+        // 마디 가운데에서 잰 위치 · 방향 (호를 따라 돌 때 판이 원의 접선을 따른다)
         const [z, y, ang] = this.loopAt((k / SHOES) * this.loopLen + off);
         Quaternion.RotationAxisToRef(Vector3.Right(), ang, q);
         Matrix.ComposeToRef(one, q, new Vector3(0, y, z), mtx);
         mtx.copyToArray(buf, k * 16);
       }
-      mesh.thinInstanceBufferUpdated("matrix");
+      for (const mesh of meshes) mesh.thinInstanceBufferUpdated("matrix");
     }
     for (const w of this.wheels) w.node.rotation.x = this.travel[w.side < 0 ? 0 : 1] / w.r;
   }
@@ -320,7 +377,7 @@ export class DetailModel {
     const mudTint = [0.56, 0.45, 0.33];
     for (const mesh of this.casters) {
       const pos = mesh.getVerticesData("position");
-      if (!pos) continue;
+      if (!pos || mesh.hasThinInstances) continue;
       mesh.computeWorldMatrix(true);
       const wm = mesh.getWorldMatrix(), cols = new Float32Array((pos.length / 3) * 4), v = new Vector3();
       const mat = mesh.material?.name ?? "";
