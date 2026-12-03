@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#151c20" />
+    <link rel="icon" href="data:," />
+    <title>EARTHWORK · 굴삭기 시뮬레이터</title>
+  </head>
+  <body>
+    <canvas
+      id="renderCanvas"
+      aria-label="굴삭기 3D 작업 현장"
+      tabindex="0"
+    ></canvas>
+    <div id="hud"></div>
+    <div id="loading" role="status">
+      <strong>EARTHWORK</strong
+      ><span>작업 현장과 물리 엔진을 준비하고 있습니다…</span>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
