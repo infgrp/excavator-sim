@@ -16,6 +16,7 @@ import { SoilManager } from "./physics/SoilManager";
 import { InputManager } from "./input/InputManager";
 import { SoundManager } from "./audio/SoundManager";
 import { HudManager } from "./ui/HudManager";
+import { createGraphics } from "./graphics/Graphics";
 import "./style.css";
 
 async function main(): Promise<void> {
@@ -60,7 +61,10 @@ async function main(): Promise<void> {
   cab.fov = 1.25;
   cab.inputs.clear();
   cab.rotation.x = 0.12;
+  orbit.fov = 0.62;
   scene.activeCamera = orbit;
+  const graphics = createGraphics({ scene, engine, model, environment, soil, cameras: [orbit, cab] });
+  let engineLoad = 0;
   let isCab = false,
     pendingReset = false,
     hudElapsed = 0,
@@ -100,10 +104,8 @@ async function main(): Promise<void> {
       Math.abs(controls.stick) +
       Math.abs(controls.bucket) +
       Math.abs(controls.turret);
-    sound.update(
-      (joints + Math.abs(controls.drive) + Math.abs(controls.steer)) / 2,
-      joints / 2,
-    );
+    engineLoad = (joints + Math.abs(controls.drive) + Math.abs(controls.steer)) / 2;
+    sound.update(engineLoad, joints / 2);
   });
   scene.onAfterPhysicsObservable.add(() => {
     if (pendingReset) {
@@ -113,6 +115,7 @@ async function main(): Promise<void> {
   });
   scene.onBeforeRenderObservable.add(() => {
     model.updateHydraulics();
+    graphics.update(engineLoad);
     if (!isCab)
       orbit.target.copyFrom(model.chassis.position.add(new Vector3(0, 1, 1.5)));
     hudElapsed += engine.getDeltaTime() / 1000;

@@ -1,0 +1,453 @@
+/* 사실적인 굴삭기 겉모양. 물리와 관절은 ExcavatorBuilder 의 노드를 그대로 쓰고,
+ * 이 파일은 그 노드들에 보이기만 하는 메시를 단다. 원래 상자 메시는 숨긴다. */
+import {
+  Color3,
+  DynamicTexture,
+  Matrix,
+  Mesh,
+  MeshBuilder,
+  PBRMaterial,
+  Quaternion,
+  Scene,
+  Texture,
+  TransformNode,
+  Vector3,
+} from "@babylonjs/core";
+import type { ExcavatorBuilder } from "../excavator/ExcavatorBuilder";
+import { bezier3, curveFramesYZ, lineFrames, offsetPolyline, plateXZ, plateZY, rbox, roundedRect, sweep, type P2 } from "./Geo";
+import type { MatLib } from "./Materials";
+
+const TRACK_X = 0.98,
+  WHEEL_Z = 1.06,
+  WHEEL_Y = 0.36,
+  LOOP_R = 0.29,
+  SHOES = 46;
+
+export class DetailModel {
+  readonly casters: Mesh[] = [];
+  readonly exhaustTip: TransformNode;
+  private wheels: { node: TransformNode; side: number; r: number }[] = [];
+  private shoes: { mesh: Mesh; side: number; buf: Float32Array }[] = [];
+  private travel = [0, 0];
+  private prevPos: Vector3 | null = null;
+  private prevFwd: Vector3 | null = null;
+  private cyl: {
+    a: TransformNode; b: TransformNode; len: number;
+    barrel: Mesh; rod: Mesh; gland: Mesh; cap: Mesh; eyeA: Mesh; eyeB: Mesh;
+  }[] = [];
+  private loopLen = 0;
+
+  constructor(private scene: Scene, private model: ExcavatorBuilder, private m: MatLib) {
+    for (const mesh of model.meshes) mesh.isVisible = false;
+    this.buildUndercarriage();
+    this.buildUpper();
+    this.buildBoom();
+    this.buildStick();
+    this.buildBucket();
+    this.buildCylinders();
+    this.exhaustTip = new TransformNode("exhaust-tip", scene);
+    this.exhaustTip.parent = model.turret;
+    this.exhaustTip.position.set(0.56, 1.24, -0.78);
+    this.mergeStatic();
+    for (const c of this.casters) c.receiveShadows = true;
+  }
+
+  /* ───────── 도우미 ───────── */
+  private put<T extends Mesh>(mesh: T, parent: TransformNode, mat: PBRMaterial, pos: number[] = [0, 0, 0], rot: number[] = [0, 0, 0], cast = true): T {
+    mesh.parent = parent;
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.rotation.set(rot[0], rot[1], rot[2]);
+    mesh.material = mat;
+    if (cast) this.casters.push(mesh);
+    mesh.metadata = { ...(mesh.metadata ?? {}), detail: true };
+    return mesh;
+  }
+  private box(name: string, parent: TransformNode, mat: PBRMaterial, size: number[], pos: number[], rot: number[] = [0, 0, 0], r = 0.02) {
+    return this.put(rbox(name, this.scene, size[0], size[1], size[2], r), parent, mat, pos, rot);
+  }
+  /** x 축 방향 원통 (핀 · 바퀴) */
+  private cylX(name: string, parent: TransformNode, mat: PBRMaterial, d: number, len: number, pos: number[], tess = 24) {
+    const c = MeshBuilder.CreateCylinder(name, { diameter: d, height: len, tessellation: tess }, this.scene);
+    return this.put(c, parent, mat, pos, [0, 0, Math.PI / 2]);
+  }
+  private cylY(name: string, parent: TransformNode, mat: PBRMaterial, d: number, len: number, pos: number[], tess = 20, dTop?: number) {
+    const c = MeshBuilder.CreateCylinder(name, { diameterBottom: d, diameterTop: dTop ?? d, height: len, tessellation: tess }, this.scene);
+    return this.put(c, parent, mat, pos);
+  }
+  private tube(name: string, parent: TransformNode, mat: PBRMaterial, pts: Vector3[], r: number) {
+    const t = MeshBuilder.CreateTube(name, { path: pts, radius: r, tessellation: 10, cap: Mesh.CAP_ALL }, this.scene);
+    return this.put(t, parent, mat);
+  }
+  private pin(parent: TransformNode, pos: number[], len: number, d = 0.12) {
+    this.cylX("pin", parent, this.m.castSteel, d, len, pos);
+    for (const s of [-1, 1]) this.cylX("pin-cap", parent, this.m.steel, d * 1.35, 0.025, [pos[0] + (s * len) / 2, pos[1], pos[2]]);
+  }
+
+  /* ───────── 하부: 궤도 · 바퀴 ───────── */
+  private buildUndercarriage() {
+    const ch = this.model.chassis, m = this.m;
+    // 가운데 차대 + 선회 베어링
+    this.box("carbody", ch, m.steel, [1.5, 0.32, 1.5], [0, 0.56, 0], [0, 0, 0], 0.08);
+    this.cylY("swing-ring", ch, m.steel, 1.42, 0.1, [0, 0.76, 0], 40);
+    for (const side of [-1, 1]) {
+      const x = side * TRACK_X;
+      // 트랙 프레임 (안쪽 구조) + 경사진 끝
+      this.box("track-frame", ch, m.steel, [0.3, 0.3, 1.9], [x - side * 0.02, 0.36, 0], [0, 0, 0], 0.05);
+      this.box("frame-beam", ch, m.steel, [0.5, 0.22, 0.5], [side * 0.62, 0.52, 0], [0, 0, 0], 0.04);
+      // 계단
+      this.box("step", ch, m.steel, [0.08, 0.04, 0.32], [x + side * 0.3, 0.48, 0.5]);
+      // 바퀴들: 스프로킷(뒤) · 아이들러(앞) · 하부 롤러 · 상부 롤러
+      const wheel = (z: number, y: number, r: number, kind: string) => {
+        const node = new TransformNode(kind + "-node", this.scene);
+        node.parent = ch;
+        node.position.set(x, y, z);
+        this.wheels.push({ node, side, r });
+        return node;
+      };
+      const sp = wheel(-WHEEL_Z, WHEEL_Y, LOOP_R, "sprocket");
+      this.cylX("sprocket", sp, m.castSteel, 0.5, 0.18, [0, 0, 0], 28);
+      this.cylX("sprocket-hub", sp, m.steel, 0.3, 0.32, [0, 0, 0], 20);
+      for (let k = 0; k < 11; k++) {
+        const a = (k / 11) * Math.PI * 2;
+        this.box("sprocket-tooth", sp, m.castSteel, [0.16, 0.07, 0.08], [0, Math.cos(a) * 0.26, Math.sin(a) * 0.26], [a, 0, 0], 0.015);
+      }
+      this.cylX("final-drive", ch, m.steel, 0.42, 0.22, [x - side * 0.2, WHEEL_Y, -WHEEL_Z], 24);
+      const id = wheel(WHEEL_Z, WHEEL_Y, LOOP_R, "idler");
+      this.cylX("idler", id, m.castSteel, 0.52, 0.2, [0, 0, 0], 28);
+      this.cylX("idler-rim", id, m.steel, 0.46, 0.36, [0, 0, 0], 28);
+      for (const z of [-0.62, -0.21, 0.21, 0.62]) {
+        const n = wheel(z, 0.16, 0.085, "roller");
+        this.cylX("roller", n, m.castSteel, 0.17, 0.3, [0, 0, 0], 18);
+        this.cylX("roller-flange", n, m.steel, 0.2, 0.06, [0, 0, 0], 18);
+      }
+      const cr = wheel(0, 0.6, 0.05, "carrier");
+      this.cylX("carrier", cr, m.castSteel, 0.1, 0.22, [0, 0, 0], 14);
+      // 궤도 슈 (얇은 인스턴스로 한 바퀴 돌린다)
+      const plate = rbox("shoe-plate", this.scene, 0.56, 0.035, 0.125, 0.01);
+      const grouser = rbox("shoe-grouser", this.scene, 0.56, 0.035, 0.03, 0.008);
+      grouser.position.set(0, -0.032, -0.03);
+      const link = rbox("shoe-link", this.scene, 0.06, 0.05, 0.13, 0.012);
+      const links = [-0.17, 0.17].map((lx) => { const l = link.clone("link"); l.position.set(lx, 0.04, 0); return l; });
+      link.dispose();
+      const shoe = Mesh.MergeMeshes([plate, grouser, ...links], true, true)!;
+      shoe.name = "track-shoes";
+      shoe.parent = ch;
+      shoe.material = m.steel;
+      shoe.position.set(x, 0, 0);
+      const buf = new Float32Array(SHOES * 16);
+      shoe.thinInstanceSetBuffer("matrix", buf, 16, false);
+      this.shoes.push({ mesh: shoe, side, buf });
+      this.casters.push(shoe);
+    }
+    this.loopLen = 2 * (2 * WHEEL_Z) + 2 * Math.PI * LOOP_R;
+    this.updateTracks(0);
+  }
+
+  /** 궤도 한 바퀴 위 호의 길이 s → (z, y, 바깥 법선 각) */
+  private loopAt(s: number): [number, number, number] {
+    const L = this.loopLen, flat = 2 * WHEEL_Z, arc = Math.PI * LOOP_R;
+    s = ((s % L) + L) % L;
+    if (s < flat) return [-WHEEL_Z + s, WHEEL_Y - LOOP_R, Math.PI]; // 아래 (바깥 = 아래쪽)
+    s -= flat;
+    if (s < arc) { const th = -Math.PI / 2 + s / LOOP_R; return [WHEEL_Z + LOOP_R * Math.cos(th), WHEEL_Y + LOOP_R * Math.sin(th), Math.atan2(Math.cos(th), Math.sin(th))]; }
+    s -= arc;
+    if (s < flat) return [WHEEL_Z - s, WHEEL_Y + LOOP_R, 0];
+    s -= flat;
+    const th = Math.PI / 2 + s / LOOP_R;
+    return [-WHEEL_Z + LOOP_R * Math.cos(th), WHEEL_Y + LOOP_R * Math.sin(th), Math.atan2(Math.cos(th), Math.sin(th))];
+  }
+  private updateTracks(dt: number) {
+    void dt;
+    const q = new Quaternion(), mtx = new Matrix(), one = new Vector3(1, 1, 1);
+    for (const { mesh, side, buf } of this.shoes) {
+      const off = -this.travel[side < 0 ? 0 : 1];
+      for (let k = 0; k < SHOES; k++) {
+        const [z, y, ang] = this.loopAt((k / SHOES) * this.loopLen + off);
+        Quaternion.RotationAxisToRef(Vector3.Right(), ang, q);
+        Matrix.ComposeToRef(one, q, new Vector3(0, y, z), mtx);
+        mtx.copyToArray(buf, k * 16);
+      }
+      mesh.thinInstanceBufferUpdated("matrix");
+    }
+    for (const w of this.wheels) w.node.rotation.x = this.travel[w.side < 0 ? 0 : 1] / w.r;
+  }
+
+  /* ───────── 상부 회전체: 엔진룸 · 카운터웨이트 · 캡 ───────── */
+  private buildUpper() {
+    const t = this.model.turret, m = this.m;
+    this.box("deck", t, m.steel, [1.7, 0.1, 1.9], [0, 0.06, -0.2], [0, 0, 0], 0.03);
+    // 엔진 하우징: 폭 전체 (캡 뒤까지), 위는 평평한 후드
+    this.box("engine-housing", t, m.paint, [1.78, 0.62, 0.62], [0, 0.42, -0.7], [0, 0, 0], 0.07);
+    this.box("engine-hood", t, m.paint, [0.98, 0.62, 0.5], [0.4, 0.42, -0.2], [0, 0, 0], 0.06);
+    this.box("hood-top", t, m.paint, [1.7, 0.05, 0.56], [0, 0.745, -0.7], [0, 0, 0], 0.03);
+    this.box("hood-seam", t, m.paintDark, [1.72, 0.012, 0.012], [0, 0.73, -0.42], [0, 0, 0], 0.004);
+    // 옆 그릴 (루버)
+    this.box("grille-frame", t, m.paintDark, [0.02, 0.34, 0.62], [0.9, 0.44, -0.42], [0, 0, 0], 0.01);
+    for (let i = 0; i < 9; i++) this.box("louver", t, m.paintDark, [0.05, 0.018, 0.58], [0.905, 0.3 + i * 0.034, -0.42], [0.5, 0, 0], 0.004);
+    // 공구함 · 연료탱크 (오른쪽 앞)
+    this.box("tank-box", t, m.paint, [0.62, 0.52, 0.78], [0.56, 0.38, 0.36], [0, 0, 0], 0.06);
+    this.cylY("fuel-cap", t, m.paintDark, 0.1, 0.05, [0.6, 0.66, 0.5], 16);
+    // 카운터웨이트: 위에서 보면 뒤가 둥근 판을 세로로 쓸어 만든다
+    const cw: P2[] = [];
+    for (let i = 0; i <= 24; i++) { const a = Math.PI + (i / 24) * Math.PI; cw.push([Math.cos(a) * 0.95, -0.78 + Math.sin(a) * 0.5]); }
+    const cwm = sweep("counterweight", this.scene, cw.reverse(), lineFrames(new Vector3(0, 0.1, 0), new Vector3(0, 0.76, 0), new Vector3(1, 0, 0), new Vector3(0, 0, 1)), { caps: true });
+    this.put(cwm, t, m.paint);
+    this.box("cw-top", t, m.paint, [1.7, 0.05, 0.3], [0, 0.78, -0.92], [0, 0, 0], 0.02);
+    this.decal(t, "hazard", [0, 0.28, -1.29], [0.9, 0.12], [0, Math.PI, 0], (c, w, h) => {
+      for (let i = -2; i < w / 20 + 2; i++) { c.fillStyle = i % 2 ? "#111" : "#F3B700"; c.beginPath(); c.moveTo(i * 20, h); c.lineTo(i * 20 + 20, h); c.lineTo(i * 20 + 20 + h, 0); c.lineTo(i * 20 + h, 0); c.fill(); }
+    }, 512, 64);
+    this.decal(t, "model-badge", [0.91, 0.62, -0.05], [0.42, 0.11], [0, -Math.PI / 2, 0], (c, w, h) => {
+      c.fillStyle = "#1a1a1a"; c.font = `bold ${h * 0.8}px Arial, sans-serif`; c.textBaseline = "middle"; c.fillText("EW85", 4, h / 2 + 2);
+    }, 256, 64);
+    // 배기관 · 에어클리너 · 난간
+    this.cylY("exhaust", t, m.steel, 0.075, 0.48, [0.56, 1.0, -0.78], 16);
+    this.cylY("exhaust-tip", t, m.steel, 0.09, 0.06, [0.56, 1.22, -0.78], 16);
+    this.cylY("air-cleaner", t, m.paintDark, 0.2, 0.3, [0.2, 0.93, -0.75], 20);
+    const rail: Vector3[] = [new Vector3(0.86, 0.76, 0.7), new Vector3(0.86, 1.02, 0.6), new Vector3(0.86, 1.02, -0.85), new Vector3(0.86, 0.79, -0.95)];
+    this.tube("handrail", t, m.paintDark, rail, 0.018);
+    this.tube("handrail-post", t, m.paintDark, [new Vector3(0.86, 0.76, -0.15), new Vector3(0.86, 1.02, -0.15)], 0.015);
+    // 붐 받침 (발치 브래킷)
+    for (const s of [-1, 1]) this.put(plateZY("boom-foot", this.scene, [[0.35, 0.12], [0.95, 0.12], [0.85, 0.7], [0.5, 0.75]], 0.05), t, m.paint, [s * 0.27, 0, 0]);
+    this.box("boom-cyl-lug", t, m.paint, [0.08, 0.25, 0.25], [0.3, 0.2, 0.15], [0, 0, 0], 0.02);
+    this.buildCab(t);
+  }
+
+  private buildCab(t: TransformNode) {
+    const m = this.m, cx = -0.65, y0 = 0.64, y1 = 1.78, zb = -0.42, zf = 0.78, zft = 0.68, xl = cx - 0.43, xr = cx + 0.43;
+    this.box("cab-floor", t, m.paintDark, [0.88, 0.1, 1.24], [cx, 0.62, 0.18], [0, 0, 0], 0.02);
+    this.box("cab-skirt", t, m.paint, [0.9, 0.16, 1.22], [cx, 0.72, 0.18], [0, 0, 0], 0.03);
+    this.box("cab-roof", t, m.paint, [0.98, 0.07, 1.36], [cx, y1 + 0.04, 0.16], [0, 0, 0], 0.03);
+    this.box("cab-roof-rim", t, m.paintDark, [0.94, 0.04, 1.3], [cx, y1 - 0.005, 0.16], [0, 0, 0], 0.015);
+    // 기둥 (앞 기둥은 위가 뒤로 기운다)
+    const post = (x: number, zBot: number, zTop: number) => this.tube("cab-post", t, m.paintDark, [new Vector3(x, 0.8, zBot), new Vector3(x, y1 - 0.02, zTop)], 0.028);
+    for (const x of [xl, xr]) { post(x, zf, zft); post(x, zb, zb); post(x, -0.02, -0.02); }
+    // 가로 틀
+    const rail = (pts: Vector3[], r = 0.02) => this.tube("cab-rail", t, m.paintDark, pts, r);
+    for (const x of [xl, xr]) { rail([new Vector3(x, 1.15, zb), new Vector3(x, 1.15, zf - 0.03)]); rail([new Vector3(x, 0.8, zb), new Vector3(x, 0.8, zf)]); rail([new Vector3(x, y1 - 0.03, zb), new Vector3(x, y1 - 0.03, zft)]); }
+    rail([new Vector3(xl, 1.02, zf - 0.02), new Vector3(xr, 1.02, zf - 0.02)]);
+    rail([new Vector3(xl, y1 - 0.03, zft), new Vector3(xr, y1 - 0.03, zft)]);
+    rail([new Vector3(xl, y1 - 0.03, zb), new Vector3(xr, y1 - 0.03, zb)]);
+    rail([new Vector3(xl, 0.8, zf), new Vector3(xr, 0.8, zf)]);
+    // 유리
+    const pane = (name: string, w: number, h: number, pos: number[], rot: number[]) => {
+      const p = MeshBuilder.CreatePlane(name, { width: w, height: h, sideOrientation: Mesh.DOUBLESIDE }, this.scene);
+      this.put(p, t, m.glass, pos, rot, false);
+    };
+    const lean = Math.atan2(zf - zft, y1 - 1.02);
+    pane("glass-front-up", 0.84, y1 - 1.04, [cx, (y1 + 1.04) / 2, (zf + zft) / 2 - 0.01], [-lean, 0, 0]);
+    pane("glass-front-low", 0.84, 0.2, [cx, 0.91, zf - 0.01], [0, 0, 0]);
+    for (const x of [xl, xr]) {
+      pane("glass-side-up", 1.16, y1 - 1.17, [x, (y1 + 1.17) / 2, 0.15], [0, Math.PI / 2, 0]);
+      pane("glass-side-low", 0.75, 0.33, [x, 0.98, 0.38], [0, Math.PI / 2, 0]);
+    }
+    pane("glass-rear", 0.84, 0.6, [cx, 1.42, zb], [0, 0, 0]);
+    this.box("cab-rear-panel", t, m.plastic, [0.86, 0.62, 0.04], [cx, 0.98, zb + 0.01], [0, 0, 0], 0.01);
+    // 문 손잡이 · 와이퍼 · 미러 · 작업등
+    this.box("door-handle", t, m.chrome, [0.02, 0.03, 0.14], [xl - 0.02, 1.08, -0.18]);
+    this.tube("wiper", t, m.rubber, [new Vector3(cx + 0.3, 1.06, zf), new Vector3(cx - 0.05, 1.6, zft + 0.02)], 0.008);
+    this.tube("mirror-arm", t, m.paintDark, [new Vector3(xl, 1.5, zft), new Vector3(xl - 0.16, 1.55, zft + 0.08), new Vector3(xl - 0.2, 1.52, zft + 0.1)], 0.012);
+    this.box("mirror", t, m.paintDark, [0.03, 0.22, 0.14], [xl - 0.22, 1.47, zft + 0.1], [0, 0.4, 0], 0.01);
+    for (const x of [cx - 0.25, cx + 0.25]) {
+      this.box("roof-light", t, m.paintDark, [0.12, 0.09, 0.08], [x, y1 + 0.12, zft + 0.05], [0, 0, 0], 0.015);
+      this.box("roof-lens", t, m.lens, [0.1, 0.07, 0.01], [x, y1 + 0.12, zft + 0.095], [0, 0, 0], 0.01);
+    }
+    // 실내: 좌석 · 콘솔 · 조이스틱 · 모니터
+    this.box("seat-base", t, m.plastic, [0.42, 0.18, 0.4], [cx, 0.78, -0.12], [0, 0, 0], 0.03);
+    this.box("seat-cushion", t, m.seat, [0.46, 0.1, 0.46], [cx, 0.92, -0.1], [0, 0, 0], 0.045);
+    this.box("seat-back", t, m.seat, [0.46, 0.56, 0.1], [cx, 1.22, -0.33], [-0.18, 0, 0], 0.05);
+    this.box("headrest", t, m.seat, [0.28, 0.16, 0.08], [cx, 1.57, -0.4], [-0.18, 0, 0], 0.03);
+    for (const s of [-1, 1]) {
+      this.box("console", t, m.plastic, [0.14, 0.24, 0.5], [cx + s * 0.32, 0.86, -0.05], [0, 0, 0], 0.03);
+      this.cylY("joystick", t, m.rubber, 0.03, 0.16, [cx + s * 0.32, 1.05, 0.12], 10);
+      this.put(MeshBuilder.CreateSphere("joystick-knob", { diameter: 0.06, segments: 10 }, this.scene), t, m.plastic, [cx + s * 0.32, 1.14, 0.12]);
+    }
+    for (const s of [-1, 1]) this.cylY("travel-lever", t, m.paintDark, 0.022, 0.32, [cx + s * 0.1, 0.86, 0.55], 8);
+    this.box("monitor", t, m.plastic, [0.2, 0.14, 0.04], [xr - 0.08, 1.2, zf - 0.1], [-0.2, -0.4, 0], 0.01);
+    this.box("floor-mat", t, m.rubber, [0.8, 0.02, 1.1], [cx, 0.68, 0.18]);
+  }
+
+  /** 글자 · 무늬 스티커 */
+  private decal(parent: TransformNode, name: string, pos: number[], size: number[], rot: number[], draw: (c: CanvasRenderingContext2D, w: number, h: number) => void, tw: number, th: number) {
+    const tex = new DynamicTexture(name + "-tex", { width: tw, height: th }, this.scene, true);
+    const c = tex.getContext() as unknown as CanvasRenderingContext2D;
+    c.clearRect(0, 0, tw, th);
+    draw(c, tw, th);
+    tex.update();
+    tex.hasAlpha = true;
+    const mat = new PBRMaterial(name + "-mat", this.scene);
+    mat.albedoTexture = tex;
+    mat.useAlphaFromAlbedoTexture = true;
+    mat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHATEST;
+    mat.alphaCutOff = 0.4;
+    mat.metallic = 0;
+    mat.roughness = 0.5;
+    mat.realTimeFiltering = true;
+    const p = MeshBuilder.CreatePlane(name, { width: size[0], height: size[1] }, this.scene);
+    p.parent = parent;
+    p.position.set(pos[0], pos[1], pos[2]);
+    p.rotation.set(rot[0], rot[1], rot[2]);
+    p.material = mat;
+    return p;
+  }
+
+  /* ───────── 붐: 휘어진 상자 단면 ───────── */
+  private buildBoom() {
+    const b = this.model.boom, m = this.m;
+    const path = bezier3(new Vector3(0, 0.02, -0.12), new Vector3(0, 0.3, 1.6), new Vector3(0, 0.0, 3.6), 40);
+    const prof = roundedRect(1, 1, 0.08, 4);
+    const mesh = sweep("boom-body", this.scene, prof, curveFramesYZ(path), {
+      caps: true,
+      scale: (i) => { const u = i / 40, bulge = Math.sin(Math.PI * Math.min(1, u * 1.25)); return [0.36 + 0.06 * bulge - 0.04 * u, 0.34 + 0.16 * bulge - 0.04 * u]; },
+    });
+    this.put(mesh, b, m.paint);
+    // 발치 · 끝 보스, 핀
+    this.cylX("boom-foot-boss", b, m.paint, 0.36, 0.46, [0, 0, 0], 24);
+    this.pin(b, [0, 0, 0], 0.62, 0.13);
+    for (const s of [-1, 1]) this.put(plateZY("boom-tip-plate", this.scene, [[3.15, 0.18], [3.75, 0.2], [3.72, -0.2], [3.2, -0.16]], 0.05), b, m.paint, [s * 0.2, 0, 0]);
+    this.pin(b, [0, 0, 3.5], 0.56, 0.12);
+    // 실린더 귀 (붐 아래 오른쪽 · 위쪽)
+    this.box("boom-lug-low", b, m.paint, [0.06, 0.2, 0.26], [0.27, -0.18, 2.05], [0, 0, 0], 0.02);
+    this.box("boom-lug-top", b, m.paint, [0.2, 0.18, 0.3], [0, 0.32, 1.6], [0, 0, 0], 0.03);
+    // 유압 호스 (붐 위를 따라)
+    for (const s of [-1, 1]) {
+      const hp = bezier3(new Vector3(s * 0.06, 0.22, 0.1), new Vector3(s * 0.06, 0.52, 1.6), new Vector3(s * 0.06, 0.2, 3.3), 24);
+      this.tube("boom-hose", b, m.rubber, hp, 0.018);
+    }
+    this.box("boom-light", b, m.paintDark, [0.1, 0.08, 0.07], [0.12, 0.3, 0.9], [0, 0, 0], 0.012);
+  }
+
+  /* ───────── 암(스틱) ───────── */
+  private buildStick() {
+    const s = this.model.stick, m = this.m;
+    const mesh = sweep("stick-body", this.scene, roundedRect(1, 1, 0.07, 4), lineFrames(new Vector3(0, 0, -0.32), new Vector3(0, 0, 2.6), new Vector3(1, 0, 0), new Vector3(0, 1, 0), 10), {
+      caps: true,
+      scale: (i) => { const u = i / 10; return [0.3 - 0.05 * u, 0.4 - 0.1 * u]; },
+    });
+    this.put(mesh, s, m.paint);
+    this.cylX("stick-boss", s, m.paint, 0.3, 0.36, [0, 0, 0], 24);
+    this.box("stick-lug-cyl", s, m.paint, [0.16, 0.16, 0.24], [0, 0.24, 0.62], [0, 0, 0], 0.03);
+    this.box("stick-lug-bucket", s, m.paint, [0.16, 0.14, 0.26], [0, 0.22, 1.05], [0, 0, 0], 0.03);
+    this.cylX("stick-tip-boss", s, m.paint, 0.26, 0.42, [0, 0, 2.5], 24);
+    this.pin(s, [0, 0, 2.5], 0.5, 0.11);
+    this.tube("stick-hose", s, m.rubber, [new Vector3(0.1, 0.2, -0.2), new Vector3(0.1, 0.22, 1.0), new Vector3(0.1, 0.2, 1.1)], 0.016);
+  }
+
+  /* ───────── 버킷: 곡면 몸통 · 옆판 · 이빨 ───────── */
+  private buildBucket() {
+    const k = this.model.bucket, m = this.m;
+    // 바깥 곡선 (z, y): 위 뒤 → 뒤 → 둥근 바닥 → 앞 날
+    const outer: P2[] = [];
+    outer.push([0.26, 0.17], [0.26, -0.2]);
+    for (let i = 1; i <= 10; i++) { const a = (i / 10) * (Math.PI / 2); outer.push([0.26 - 0.42 * (1 - Math.cos(a)) , -0.2 - 0.45 * Math.sin(a)]); }
+    outer.push([-0.6, -0.655], [-0.98, -0.655]);
+    const inner = offsetPolyline(outer, -0.035).reverse();
+    const shellProf: P2[] = [...outer, [-1.0, -0.61], ...inner];
+    const shell = sweep("bucket-shell", this.scene, shellProf, lineFrames(new Vector3(-0.565, 0, 0), new Vector3(0.565, 0, 0), new Vector3(0, 0, 1), new Vector3(0, 1, 0)), { closed: true });
+    this.put(shell, k, m.paint);
+    // 옆판: 볼록 다각형 (z, y) — 앞 날 → 바닥 → 둥근 뒤 → 위 → 비스듬한 윗변
+    const side: P2[] = [[-1.0, -0.665], [-0.15, -0.665], [0.1, -0.58], [0.22, -0.42], [0.27, -0.2], [0.27, 0.18], [0.05, 0.22], [-1.0, -0.42]];
+    for (const s of [-1, 1]) this.put(plateZY("bucket-side", this.scene, side, 0.04), k, m.paint, [s * 0.585, 0, 0]);
+    // 날 · 마모판 · 이빨
+    this.box("cutting-edge", k, m.castSteel, [1.2, 0.05, 0.16], [0, -0.635, -0.95], [0, 0, 0], 0.01);
+    for (const x of [-0.35, 0, 0.35]) this.box("wear-strip", k, m.castSteel, [0.06, 0.02, 0.7], [x, -0.672, -0.35], [0, 0, 0], 0.008);
+    for (let i = 0; i < 5; i++) {
+      const x = -0.48 + i * 0.24;
+      this.box("tooth-adapter", k, m.castSteel, [0.1, 0.09, 0.2], [x, -0.63, -1.02], [0, 0, 0], 0.02);
+      const tooth = MeshBuilder.CreateCylinder("tooth", { diameterTop: 0.025, diameterBottom: 0.11, height: 0.2, tessellation: 4 }, this.scene);
+      tooth.scaling.set(1, 1, 0.55);
+      this.put(tooth, k, m.castSteel, [x, -0.63, -1.2], [-Math.PI / 2, Math.PI / 4, 0]);
+    }
+    // 귀 (걸이) · 핀 보스
+    for (const s of [-1, 1]) this.put(plateZY("bucket-ear", this.scene, [[-0.12, 0.1], [0.12, 0.12], [0.3, 0.2], [0.3, 0.0], [-0.05, -0.05]], 0.04), k, m.steel, [s * 0.2, 0.0, 0]);
+    this.cylX("bucket-pivot-boss", k, m.steel, 0.2, 0.46, [0, 0, 0], 20);
+    this.cylX("bucket-link-boss", k, m.steel, 0.16, 0.4, [0, 0.18, 0.19], 20);
+  }
+
+  /* ───────── 유압 실린더 (크롬 로드, 끝 고리) ───────── */
+  private buildCylinders() {
+    const m = this.m;
+    const cyls = (this.model as unknown as { cylinders: { a: TransformNode; b: TransformNode; barrel: Mesh; barrelLength: number }[] }).cylinders;
+    for (const c of cyls) {
+      const d = c.barrel.name.startsWith("bucket") ? 0.15 : 0.18;
+      const mk = (name: string, mat: PBRMaterial, dia: number, h = 1, tess = 28) => {
+        const mesh = MeshBuilder.CreateCylinder(name, { diameter: dia, height: h, tessellation: tess }, this.scene);
+        mesh.material = mat;
+        mesh.rotationQuaternion = new Quaternion();
+        this.casters.push(mesh);
+        return mesh;
+      };
+      this.cyl.push({
+        a: c.a, b: c.b, len: c.barrelLength,
+        barrel: mk("cyl-barrel", m.paint, d),
+        rod: mk("cyl-rod", m.chrome, d * 0.52),
+        gland: mk("cyl-gland", m.paint, d * 1.18, 0.07),
+        cap: mk("cyl-cap", m.paint, d * 1.12, 0.05),
+        eyeA: mk("cyl-eye", m.steel, d * 0.9, 0.16, 18),
+        eyeB: mk("cyl-eye", m.steel, d * 0.75, 0.14, 18),
+      });
+    }
+  }
+  private updateCylinders() {
+    const up = Vector3.Up(), side = Vector3.TransformNormal(Vector3.Right(), this.model.turret.getWorldMatrix()).normalize();
+    const sideQ = Quaternion.FromUnitVectorsToRef(up, side, new Quaternion());
+    for (const c of this.cyl) {
+      const s = c.a.getAbsolutePosition(), e = c.b.getAbsolutePosition(), d = e.subtract(s), L = d.length();
+      if (L < 1e-3) continue;
+      const dir = d.scale(1 / L), q = Quaternion.FromUnitVectorsToRef(up, dir, new Quaternion());
+      const rodL = Math.max(0.08, L - c.len + 0.1);
+      c.barrel.position.copyFrom(s.add(dir.scale(c.len / 2 + 0.04)));
+      c.barrel.scaling.y = c.len - 0.08;
+      c.rod.position.copyFrom(e.subtract(dir.scale(rodL / 2)));
+      c.rod.scaling.y = rodL;
+      c.gland.position.copyFrom(s.add(dir.scale(c.len)));
+      c.cap.position.copyFrom(s.add(dir.scale(0.05)));
+      for (const x of [c.barrel, c.rod, c.gland, c.cap]) x.rotationQuaternion!.copyFrom(q);
+      c.eyeA.position.copyFrom(s);
+      c.eyeB.position.copyFrom(e);
+      c.eyeA.rotationQuaternion!.copyFrom(sideQ);
+      c.eyeB.rotationQuaternion!.copyFrom(sideQ);
+    }
+  }
+
+  /** 매 프레임: 궤도 이동량, 바퀴 회전, 실린더 */
+  update(): void {
+    const ch = this.model.chassis;
+    ch.computeWorldMatrix(true);
+    const pos = ch.getAbsolutePosition().clone(), fwd = Vector3.TransformNormal(Vector3.Forward(), ch.getWorldMatrix()).normalize();
+    if (this.prevPos && this.prevFwd) {
+      const dp = pos.subtract(this.prevPos), dist = Vector3.Dot(dp, fwd);
+      const dpsi = Math.atan2(Vector3.Cross(this.prevFwd, fwd).y, Vector3.Dot(this.prevFwd, fwd));
+      this.travel[0] += dist - dpsi * -TRACK_X;
+      this.travel[1] += dist - dpsi * TRACK_X;
+      if (Math.abs(dist) + Math.abs(dpsi) > 1e-6) this.updateTracks(0);
+    }
+    this.prevPos = pos;
+    this.prevFwd = fwd;
+    this.updateCylinders();
+  }
+
+  /** 같은 부모 · 같은 재질의 고정 부품을 합쳐 그리기 호출을 줄인다 */
+  private mergeStatic() {
+    const groups = new Map<string, Mesh[]>();
+    for (const mesh of this.casters) {
+      if (!mesh.parent || mesh.hasThinInstances || mesh.name.startsWith("cyl-") || !mesh.material) continue;
+      const key = mesh.parent.uniqueId + ":" + mesh.material.uniqueId;
+      (groups.get(key) ?? groups.set(key, []).get(key)!).push(mesh);
+    }
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      const parent = g[0].parent as TransformNode;
+      parent.computeWorldMatrix(true);
+      const inv = Matrix.Invert(parent.getWorldMatrix());
+      const merged = Mesh.MergeMeshes(g, true, true);
+      if (!merged) continue;
+      merged.bakeTransformIntoVertices(inv);
+      merged.parent = parent;
+      merged.name = parent.name + "-detail-" + merged.material?.name;
+      this.casters.splice(0, this.casters.length, ...this.casters.filter((c) => !g.includes(c)), merged);
+    }
+  }
+}
+
+export function setTextureWrap(t: Texture) { t.wrapU = t.wrapV = Texture.WRAP_ADDRESSMODE; }
+export const LINEAR_BLACK = new Color3(0, 0, 0);
