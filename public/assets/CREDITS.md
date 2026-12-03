@@ -12,3 +12,7 @@
 | models/barrel_03 | 모델 `barrel_03` |
 | models/wooden_crate_02 | 모델 `wooden_crate_02` |
 | models/rock_07 | 모델 `rock_07` |
+| tex/green_metal_rust | 질감 `green_metal_rust` — 굴삭기 도장용으로 노랗게 다시 칠함(diff_yellow.jpg, 녹 자국은 녹빛 갈색으로) |
+| tex/metal_plate | 질감 `metal_plate` (미끄럼 방지 줄무늬판) |
+| tex/brown_mud_02 | 질감 `brown_mud_02` (하부 진흙) |
+| tex/metal_plate_02 | 질감 `metal_plate_02` (버킷 안쪽 닳은 강철) |

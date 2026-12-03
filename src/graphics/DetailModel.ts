@@ -16,6 +16,7 @@ import {
 import type { ExcavatorBuilder } from "../excavator/ExcavatorBuilder";
 import { bezier3, curveFramesYZ, lineFrames, offsetPolyline, plateXZ, plateZY, rbox, roundedRect, sweep, type P2 } from "./Geo";
 import type { MatLib } from "./Materials";
+import { fbm } from "./Procedural";
 
 const TRACK_X = 0.98,
   WHEEL_Z = 1.06,
@@ -48,6 +49,8 @@ export class DetailModel {
     this.exhaustTip = new TransformNode("exhaust-tip", scene);
     this.exhaustTip.parent = model.turret;
     this.exhaustTip.position.set(0.56, 1.24, -0.78);
+    this.buildDetails();
+    this.grime();
     this.mergeStatic();
     for (const c of this.casters) c.receiveShadows = true;
   }
@@ -92,10 +95,12 @@ export class DetailModel {
     for (const side of [-1, 1]) {
       const x = side * TRACK_X;
       // 트랙 프레임 (안쪽 구조) + 경사진 끝
-      this.box("track-frame", ch, m.steel, [0.3, 0.3, 1.9], [x - side * 0.02, 0.36, 0], [0, 0, 0], 0.05);
+      this.box("track-frame", ch, m.mud, [0.3, 0.3, 1.9], [x - side * 0.02, 0.36, 0], [0, 0, 0], 0.05);
+      // 롤러 사이 · 프레임 위에 엉겨 붙은 진흙 덩이
+      for (const [z, w, h] of [[-0.42, 0.34, 0.07], [0.0, 0.36, 0.09], [0.4, 0.3, 0.06], [0.78, 0.26, 0.05]]) this.box("mud-cake", ch, m.mud, [0.34, h, w], [x - side * 0.02, 0.52 + h / 2 - 0.01, z], [0, 0, 0], 0.03);
       this.box("frame-beam", ch, m.steel, [0.5, 0.22, 0.5], [side * 0.62, 0.52, 0], [0, 0, 0], 0.04);
       // 계단
-      this.box("step", ch, m.steel, [0.08, 0.04, 0.32], [x + side * 0.3, 0.48, 0.5]);
+      this.box("step", ch, m.diamond, [0.1, 0.035, 0.34], [x + side * 0.3, 0.48, 0.5], [0, 0, 0], 0.008);
       // 바퀴들: 스프로킷(뒤) · 아이들러(앞) · 하부 롤러 · 상부 롤러
       const wheel = (z: number, y: number, r: number, kind: string) => {
         const node = new TransformNode(kind + "-node", this.scene);
@@ -176,6 +181,8 @@ export class DetailModel {
   private buildUpper() {
     const t = this.model.turret, m = this.m;
     this.box("deck", t, m.steel, [1.7, 0.1, 1.9], [0, 0.06, -0.2], [0, 0, 0], 0.03);
+    // 캡 앞 · 붐 옆 갑판 (미끄럼 방지 줄무늬판)
+    this.box("deck-plate", t, m.diamond, [0.62, 0.02, 0.7], [0.52, 0.65, 0.42], [0, 0, 0], 0.006);
     // 엔진 하우징: 폭 전체 (캡 뒤까지), 위는 평평한 후드
     this.box("engine-housing", t, m.paint, [1.78, 0.62, 0.62], [0, 0.42, -0.7], [0, 0, 0], 0.07);
     this.box("engine-hood", t, m.paint, [0.98, 0.62, 0.5], [0.4, 0.42, -0.2], [0, 0, 0], 0.06);
@@ -183,7 +190,7 @@ export class DetailModel {
     this.box("hood-seam", t, m.paintDark, [1.72, 0.012, 0.012], [0, 0.73, -0.42], [0, 0, 0], 0.004);
     // 옆 그릴 (루버)
     this.box("grille-frame", t, m.paintDark, [0.02, 0.34, 0.62], [0.9, 0.44, -0.42], [0, 0, 0], 0.01);
-    for (let i = 0; i < 9; i++) this.box("louver", t, m.paintDark, [0.05, 0.018, 0.58], [0.905, 0.3 + i * 0.034, -0.42], [0.5, 0, 0], 0.004);
+    for (let i = 0; i < 9; i++) this.box("louver", t, m.steel, [0.014, 0.016, 0.56], [0.903, 0.3 + i * 0.034, -0.42], [0, 0, 0], 0.003);
     // 공구함 · 연료탱크 (오른쪽 앞)
     this.box("tank-box", t, m.paint, [0.62, 0.52, 0.78], [0.56, 0.38, 0.36], [0, 0, 0], 0.06);
     this.cylY("fuel-cap", t, m.paintDark, 0.1, 0.05, [0.6, 0.66, 0.5], 16);
@@ -266,6 +273,72 @@ export class DetailModel {
     this.box("floor-mat", t, m.rubber, [0.8, 0.02, 1.1], [cx, 0.68, 0.18]);
   }
 
+  /** 판금 이음선 · 경첩 · 손잡이 · 볼트 · 걸이 고리 · 경고 스티커 */
+  private buildDetails() {
+    const t = this.model.turret, b = this.model.boom, m = this.m;
+    // 엔진룸 옆문 (오른쪽 면 x = 0.89): 테두리 홈 · 경첩 · 손잡이
+    const door = (z0: number, z1: number, y0: number, y1: number) => {
+      const x = 0.892, zc = (z0 + z1) / 2, yc = (y0 + y1) / 2;
+      for (const y of [y0, y1]) this.box("door-gap", t, m.paintDark, [0.006, 0.008, z1 - z0], [x, y, zc], [0, 0, 0], 0.002);
+      for (const z of [z0, z1]) this.box("door-gap", t, m.paintDark, [0.006, y1 - y0, 0.008], [x, yc, z], [0, 0, 0], 0.002);
+      for (const y of [y0 + 0.08, y1 - 0.08]) this.cylY("hinge", t, m.paintDark, 0.025, 0.07, [x + 0.012, y, z0 + 0.015], 10);
+      this.box("door-handle-r", t, m.paintDark, [0.02, 0.025, 0.1], [x + 0.012, yc, z1 - 0.07], [0, 0, 0], 0.006);
+    };
+    door(-0.98, -0.47, 0.16, 0.7);
+    door(0.04, 0.7, 0.16, 0.6);
+    // 뒤 왼쪽 점검문 (x = −0.89)
+    for (const y of [0.18, 0.68]) this.box("door-gap", t, m.paintDark, [0.006, 0.008, 0.5], [-0.892, y, -0.72], [0, 0, 0], 0.002);
+    // 카운터웨이트: 걸이 고리 · 볼트
+    for (const x of [-0.55, 0.55]) {
+      const eye = MeshBuilder.CreateTorus("lift-eye", { diameter: 0.12, thickness: 0.03, tessellation: 18 }, this.scene);
+      this.put(eye, t, m.paintDark, [x, 0.83, -0.95], [0, Math.PI / 2, Math.PI / 2]);
+    }
+    for (let i = 0; i < 6; i++) this.cylY("bolt", t, m.steel, 0.035, 0.02, [-0.62 + i * 0.25, 0.81, -0.86], 6);
+    for (let i = 0; i < 4; i++) this.cylY("bolt", t, m.steel, 0.03, 0.02, [0.12 + i * 0.2, 0.77, -0.2], 6);
+    // 손잡이 (캡 옆 · 엔진룸 위)
+    this.tube("grab", t, m.paintDark, [new Vector3(-1.1, 0.9, 0.55), new Vector3(-1.14, 0.95, 0.55), new Vector3(-1.14, 1.45, 0.55), new Vector3(-1.1, 1.5, 0.55)], 0.014);
+    // 경고 스티커
+    this.decal(t, "warn-hood", [0.895, 0.55, 0.38], [0.2, 0.2], [0, -Math.PI / 2, 0], (c, w, h) => {
+      c.fillStyle = "#111"; c.beginPath(); c.moveTo(w / 2, 6); c.lineTo(w - 6, h - 8); c.lineTo(6, h - 8); c.closePath(); c.fill();
+      c.fillStyle = "#F4C300"; c.beginPath(); c.moveTo(w / 2, 22); c.lineTo(w - 20, h - 18); c.lineTo(20, h - 18); c.closePath(); c.fill();
+      c.fillStyle = "#111"; c.font = `bold ${h * 0.42}px Arial`; c.textAlign = "center"; c.fillText("!", w / 2, h * 0.78);
+    }, 128, 128);
+    this.decal(t, "warn-text", [0.895, 0.4, 0.38], [0.24, 0.07], [0, -Math.PI / 2, 0], (c, w, h) => {
+      c.fillStyle = "#F4C300"; c.fillRect(0, 0, w, h); c.fillStyle = "#111"; c.fillRect(3, 3, w - 6, h - 6); c.fillStyle = "#F4C300";
+      c.font = `bold ${h * 0.55}px 'Malgun Gothic', sans-serif`; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText("접근 금지", w / 2, h / 2 + 2);
+    }, 512, 128);
+    for (const s of [-1, 1]) this.decal(b, "boom-mark", [s * 0.215, 0.12, 2.35], [0.62, 0.16], [0.13, s * Math.PI / 2, 0], (c, w, h) => {
+      c.fillStyle = "#151515"; c.font = `bold ${h * 0.82}px Arial Black, Arial, sans-serif`; c.textBaseline = "middle"; c.textAlign = "center"; c.fillText("EW85", w / 2, h / 2 + 4);
+    }, 512, 128);
+    this.decal(t, "cw-mark", [0, 0.5, -1.285], [0.5, 0.12], [0, Math.PI, 0], (c, w, h) => {
+      c.fillStyle = "#151515"; c.font = `bold ${h * 0.8}px Arial Black, Arial, sans-serif`; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText("EW85", w / 2, h / 2 + 3);
+    }, 512, 128);
+  }
+
+  /** 흙때: 아래로 갈수록 · 핀 근처일수록 흙빛으로 어둡게 (꼭짓점 색, 얼룩은 노이즈) */
+  private grime() {
+    const mudTint = [0.56, 0.45, 0.33];
+    for (const mesh of this.casters) {
+      const pos = mesh.getVerticesData("position");
+      if (!pos) continue;
+      mesh.computeWorldMatrix(true);
+      const wm = mesh.getWorldMatrix(), cols = new Float32Array((pos.length / 3) * 4), v = new Vector3();
+      const mat = mesh.material?.name ?? "";
+      const strength = mat.startsWith("paint") ? 1 : mat === "caked-mud" || mat === "chrome" || mat === "cab-glass" ? 0 : 0.55;
+      const inBucket = mesh.parent === this.model.bucket;
+      for (let i = 0, k = 0; i < pos.length; i += 3, k += 4) {
+        Vector3.TransformCoordinatesFromFloatsToRef(pos[i], pos[i + 1], pos[i + 2], wm, v);
+        const n = fbm(((v.x * 0.37) % 1 + 1) % 1, ((v.z * 0.37 + v.y * 0.21) % 1 + 1) % 1, 4, 3, 1201);
+        const low = Math.min(1, Math.max(0, (1.15 - v.y) / 0.8));
+        let g = Math.min(0.9, Math.max(0, low * low * 0.75 + (n - 0.5) * 0.45));
+        if (inBucket) g = Math.max(g, 0.3 + n * 0.45);
+        g *= strength;
+        cols[k] = 1 + (mudTint[0] - 1) * g; cols[k + 1] = 1 + (mudTint[1] - 1) * g; cols[k + 2] = 1 + (mudTint[2] - 1) * g; cols[k + 3] = 1;
+      }
+      mesh.setVerticesData("color", cols);
+    }
+  }
+
   /** 글자 · 무늬 스티커 */
   private decal(parent: TransformNode, name: string, pos: number[], size: number[], rot: number[], draw: (c: CanvasRenderingContext2D, w: number, h: number) => void, tw: number, th: number) {
     const tex = new DynamicTexture(name + "-tex", { width: tw, height: th }, this.scene, true);
@@ -344,6 +417,12 @@ export class DetailModel {
     const shellProf: P2[] = [...outer, [-1.0, -0.61], ...inner];
     const shell = sweep("bucket-shell", this.scene, shellProf, lineFrames(new Vector3(-0.565, 0, 0), new Vector3(0.565, 0, 0), new Vector3(0, 0, 1), new Vector3(0, 1, 0)), { closed: true });
     this.put(shell, k, m.paint);
+    // 안쪽 라이너: 흙에 쓸려 칠이 벗겨진 맨 강철
+    const liner = sweep("bucket-liner", this.scene, offsetPolyline(outer, -0.04).slice(1, 14), lineFrames(new Vector3(-0.545, 0, 0), new Vector3(0.545, 0, 0), new Vector3(0, 0, 1), new Vector3(0, 1, 0)), { closed: false });
+    const lm = m.wornSteel.clone("worn-steel-2side") as PBRMaterial;
+    lm.backFaceCulling = false;
+    lm.twoSidedLighting = true;
+    this.put(liner, k, lm);
     // 옆판: 볼록 다각형 (z, y) — 앞 날 → 바닥 → 둥근 뒤 → 위 → 비스듬한 윗변
     const side: P2[] = [[-1.0, -0.665], [-0.15, -0.665], [0.1, -0.58], [0.22, -0.42], [0.27, -0.2], [0.27, 0.18], [0.05, 0.22], [-1.0, -0.42]];
     for (const s of [-1, 1]) this.put(plateZY("bucket-side", this.scene, side, 0.04), k, m.paint, [s * 0.585, 0, 0]);

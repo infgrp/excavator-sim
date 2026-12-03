@@ -2,14 +2,17 @@
 import { Color3, PBRMaterial, Scene, Texture } from "@babylonjs/core";
 
 /** public/assets/tex/<name>/ 의 실사 질감 (Poly Haven CC0): 색 · 노멀(GL) · ARM(차폐 · 거칠기 · 금속) */
-export function realSet(scene: Scene, name: string, uv = 1): SurfaceSet {
+export function realSet(scene: Scene, name: string, uv = 1, diff = "diff.jpg"): SurfaceSet {
   const base = import.meta.env.BASE_URL + "assets/tex/" + name + "/";
   const t = (f: string, gamma: boolean) => { const x = new Texture(base + f, scene, false, false, Texture.TRILINEAR_SAMPLINGMODE); x.gammaSpace = gamma; x.uScale = x.vScale = uv; x.anisotropicFilteringLevel = 16; return x; };
-  return { albedo: t("diff.jpg", true), normal: t("nor.jpg", false), orm: t("arm.jpg", false) };
+  return { albedo: t(diff, true), normal: t("nor.jpg", false), orm: t("arm.jpg", false) };
 }
-import { paintSurface, steelSurface, type SurfaceSet } from "./Procedural";
+import { steelSurface, type SurfaceSet } from "./Procedural";
 
 export interface MatLib {
+  diamond: PBRMaterial; // 미끄럼 방지 줄무늬판 (갑판 · 계단)
+  mud: PBRMaterial; // 하부에 엉겨 붙은 진흙
+  wornSteel: PBRMaterial; // 버킷 안쪽처럼 닳아 반짝이는 맨 강철
   paint: PBRMaterial; // 노란 도장 (마모 · 흙때)
   paintDark: PBRMaterial; // 검정 도장 (캡 틀, 난간)
   steel: PBRMaterial; // 궤도 슈 · 하부 (녹 · 흙)
@@ -63,13 +66,17 @@ function pbr(scene: Scene, name: string, o: {
 }
 
 export function buildMaterials(scene: Scene): MatLib {
-  const paintSet = paintSurface(scene, "#E5A40C");
+  // 굴삭기 도장: 실제 낡은 도장 철판(Poly Haven green_metal_rust)을 노랗게 다시 칠한 사진 — 녹 자국 · 긁힘 · 오렌지 필이 진짜
+  const paintSet = realSet(scene, "green_metal_rust", 0.9, "diff_yellow.jpg");
   const steelSet = steelSurface(scene, "track-steel", "#4A463F", 0.8, 0.45);
   const castSet = steelSurface(scene, "cast-steel", "#5B5853", 0.35, 0.25);
   const binSet = realSet(scene, "rusty_metal_04", 1);
   const soilSet = realSet(scene, "brown_mud_dry", 0.5);
   const m: MatLib = {
-    paint: pbr(scene, "paint-yellow", { set: paintSet, clear: 0.35 }),
+    paint: pbr(scene, "paint-yellow", { set: paintSet, clear: 0.25 }),
+    diamond: pbr(scene, "diamond-plate", { set: realSet(scene, "metal_plate", 1.6) }),
+    mud: pbr(scene, "caked-mud", { set: realSet(scene, "brown_mud_02", 1.2) }),
+    wornSteel: pbr(scene, "worn-steel", { set: realSet(scene, "metal_plate_02", 1.0) }),
     paintDark: pbr(scene, "paint-black", { color: "#1C1D1F", rough: 0.55, clear: 0.2 }),
     steel: pbr(scene, "track-steel", { set: steelSet }),
     castSteel: pbr(scene, "cast-steel", { set: castSet }),
